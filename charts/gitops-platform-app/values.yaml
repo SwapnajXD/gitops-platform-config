@@ -1,0 +1,41 @@
+replicaCount: 1
+image:
+  repository: ghcr.io/swapnajxd/gitops-platform-app
+  tag: ""
+  pullPolicy: IfNotPresent
+nameOverride: ""
+fullnameOverride: ""
+service:
+  port: 80
+containerPort: 3000
+ingress:
+  enabled: false
+  className: traefik
+  host: ""
+pdb:
+  enabled: false
+env:
+  APP_ENV: local
+  ENABLE_ADMIN: "false"
+  LOG_LEVEL: info
+probes:
+  startup:
+    failureThreshold: 30
+    periodSeconds: 2
+  readiness:
+    periodSeconds: 5
+    failureThreshold: 3
+  liveness:
+    periodSeconds: 10
+    failureThreshold: 3
+resources:
+  requests:
+    cpu: 25m
+    memory: 64Mi
+  limits:
+    cpu: 200m
+    memory: 128Mi
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: "3000"
+  prometheus.io/path: /metrics

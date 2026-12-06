@@ -1,0 +1,14 @@
+{{- if and .Values.pdb.enabled (gt (int .Values.replicaCount) 1) }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "gitops-platform-app.fullname" . }}
+  labels:
+    {{- include "gitops-platform-app.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "gitops-platform-app.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}

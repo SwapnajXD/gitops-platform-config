@@ -1,0 +1,13 @@
+replicaCount: 2
+image:
+  # Placeholder; CI will update this tag in a later step.
+  tag: sha-XXXXXXX
+ingress:
+  enabled: true
+  host: prod.gitops.lab
+env:
+  APP_ENV: prod
+  ENABLE_ADMIN: "false"
+  LOG_LEVEL: info
+pdb:
+  enabled: true

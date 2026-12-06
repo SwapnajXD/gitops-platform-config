@@ -1,0 +1,6 @@
+Release {{ .Release.Name }} is in namespace {{ .Release.Namespace }}.
+{{- if .Values.ingress.enabled }}
+Application URL: http://{{ .Values.ingress.host }}/
+{{- else }}
+Reach the service with: kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "gitops-platform-app.fullname" . }} 8080:{{ .Values.service.port }}
+{{- end }}
