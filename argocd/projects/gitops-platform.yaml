@@ -1,0 +1,14 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: gitops-platform
+  namespace: argocd
+spec:
+  sourceRepos:
+    - git@github.com:SwapnajXD/gitops-platform-config.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: gitops-dev
+    - server: https://kubernetes.default.svc
+      namespace: gitops-prod
+  clusterResourceWhitelist: []
