@@ -1,7 +1,7 @@
 replicaCount: 1
 image:
   # Placeholder; CI will update this tag in a later step.
-  tag: sha-be251b0
+  tag: sha-197adb4
 ingress:
   enabled: true
   host: dev.gitops.lab
