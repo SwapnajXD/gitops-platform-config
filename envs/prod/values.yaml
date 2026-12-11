@@ -11,3 +11,12 @@ env:
   LOG_LEVEL: info
 pdb:
   enabled: true
+
+namespacePolicy:
+  resourceQuota:
+    hard:
+      pods: "5"
+      requests.cpu: 500m
+      requests.memory: 512Mi
+      limits.cpu: "2"
+      limits.memory: 1Gi

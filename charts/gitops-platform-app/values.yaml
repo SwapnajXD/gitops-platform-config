@@ -2,9 +2,42 @@ replicaCount: 1
 image:
   repository: ghcr.io/swapnajxd/gitops-platform-app
   tag: ""
+  digest: ""
   pullPolicy: IfNotPresent
+imagePullSecrets: []
+namespacePolicy:
+  resourceQuota:
+    enabled: true
+    hard:
+      pods: "5"
+      requests.cpu: 250m
+      requests.memory: 256Mi
+      limits.cpu: "1"
+      limits.memory: 512Mi
+  limitRange:
+    enabled: true
+    defaultRequest:
+      cpu: 25m
+      memory: 64Mi
+    default:
+      cpu: 200m
+      memory: 128Mi
+    max:
+      cpu: 500m
+      memory: 512Mi
+networkPolicy:
+  enabled: false
+  monitoringSourceCIDR: 10.10.10.11/32
+  traefikNamespace: kube-system
+  traefikPodSelector:
+    app.kubernetes.io/name: traefik
+  dnsNamespace: kube-system
+  dnsPodSelector:
+    k8s-app: kube-dns
 nameOverride: ""
 fullnameOverride: ""
+deployment:
+  progressDeadlineSeconds: 600
 service:
   port: 80
 containerPort: 3000

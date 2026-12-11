@@ -1,0 +1,11 @@
+{{- if .Values.namespacePolicy.resourceQuota.enabled }}
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: {{ include "gitops-platform-app.fullname" . }}
+  labels:
+    {{- include "gitops-platform-app.labels" . | nindent 4 }}
+spec:
+  hard:
+    {{- toYaml .Values.namespacePolicy.resourceQuota.hard | nindent 4 }}
+{{- end }}
