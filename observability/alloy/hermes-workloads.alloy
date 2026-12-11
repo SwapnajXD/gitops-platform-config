@@ -56,6 +56,6 @@ prometheus.scrape "gitops_services" {
 // firewall access restricted to Hermes before this target is enabled.
 prometheus.remote_write "athena" {
   endpoint {
-    url = "http://10.10.10.10:9090/api/v1/write"
+    url = sys.env("ATHENA_PROMETHEUS_REMOTE_WRITE_URL")
   }
 }
