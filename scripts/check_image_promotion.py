@@ -11,12 +11,17 @@ TAG = re.compile(r"^sha-([0-9a-f]{40})$")
 DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 
-def image_reference(text: str) -> tuple[str, str]:
+def image_reference(text: str) -> tuple[str, str | None]:
+    """Read a tag and optional digest, including legacy tag-only values."""
     in_image = False
     values: dict[str, str] = {}
     counts: dict[str, int] = {}
+    image_blocks = 0
     for line in text.splitlines():
         if re.match(r"^image:\s*(?:#.*)?$", line):
+            image_blocks += 1
+            if image_blocks > 1:
+                raise ValueError("expected a single image values block")
             in_image = True
             continue
         if in_image and line and not line[0].isspace() and not line.lstrip().startswith("#"):
@@ -26,9 +31,12 @@ def image_reference(text: str) -> tuple[str, str]:
             if match:
                 values[match.group(1)] = match.group(2)
                 counts[match.group(1)] = counts.get(match.group(1), 0) + 1
-    if set(values) != {"tag", "digest"} or counts != {"tag": 1, "digest": 1}:
-        raise ValueError("expected image.tag and image.digest in environment values")
-    return values["tag"], values["digest"]
+    if image_blocks != 1 or counts.get("tag") != 1 or not values.get("tag"):
+        raise ValueError("expected one non-empty image.tag in environment values")
+    if counts.get("digest", 0) > 1:
+        raise ValueError("expected at most one image.digest in environment values")
+    digest = values.get("digest") or None
+    return values["tag"], digest
 
 
 def validate(values_path: Path, base_revision: str, app_main_revision: str) -> bool:
@@ -49,7 +57,7 @@ def validate(values_path: Path, base_revision: str, app_main_revision: str) -> b
     match = TAG.fullmatch(new[0])
     if not match:
         raise ValueError("promoted image tag must be sha- plus a full commit SHA")
-    if not DIGEST.fullmatch(new[1]):
+    if not new[1] or not DIGEST.fullmatch(new[1]):
         raise ValueError("promoted image must include a valid immutable sha256 digest")
     if match.group(1) != app_main_revision:
         raise ValueError("image commit is stale or differs from the current application main")

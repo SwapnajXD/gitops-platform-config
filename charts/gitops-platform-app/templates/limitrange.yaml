@@ -1,0 +1,17 @@
+{{- if .Values.namespacePolicy.limitRange.enabled }}
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: {{ include "gitops-platform-app.fullname" . }}
+  labels:
+    {{- include "gitops-platform-app.labels" . | nindent 4 }}
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        {{- toYaml .Values.namespacePolicy.limitRange.defaultRequest | nindent 8 }}
+      default:
+        {{- toYaml .Values.namespacePolicy.limitRange.default | nindent 8 }}
+      max:
+        {{- toYaml .Values.namespacePolicy.limitRange.max | nindent 8 }}
+{{- end }}

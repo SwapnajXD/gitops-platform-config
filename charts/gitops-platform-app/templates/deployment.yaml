@@ -6,6 +6,7 @@ metadata:
     {{- include "gitops-platform-app.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.replicaCount }}
+  progressDeadlineSeconds: {{ .Values.deployment.progressDeadlineSeconds }}
   minReadySeconds: 5
   revisionHistoryLimit: 5
   strategy:
@@ -24,7 +25,12 @@ spec:
       labels:
         {{- include "gitops-platform-app.labels" . | nindent 8 }}
     spec:
+      serviceAccountName: {{ include "gitops-platform-app.fullname" . }}
       automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
@@ -35,8 +41,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: {{ .Chart.Name }}
-          image: "{{ .Values.image.repository }}:{{ required "image.tag is required" .Values.image.tag }}"
-          imagePullPolicy: IfNotPresent
+          image: {{- if .Values.image.digest }} "{{ .Values.image.repository }}@{{ .Values.image.digest }}"{{- else }} "{{ .Values.image.repository }}:{{ required "image.tag is required when image.digest is empty" .Values.image.tag }}"{{- end }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - name: http
               containerPort: {{ .Values.containerPort }}
