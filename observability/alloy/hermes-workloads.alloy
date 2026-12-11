@@ -8,8 +8,26 @@ discovery.kubernetes "gitops_pods" {
   kubeconfig_file = "/etc/alloy/hermes-observer.kubeconfig"
 }
 
+discovery.relabel "gitops_pod_logs" {
+  targets = discovery.kubernetes.gitops_pods.targets
+
+  // Copy public stream labels while retaining the metadata used to tail pods.
+  rule {
+    source_labels = ["__meta_kubernetes_namespace"]
+    target_label  = "namespace"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_pod_name"]
+    target_label  = "pod"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_pod_container_name"]
+    target_label  = "container"
+  }
+}
+
 loki.source.kubernetes "gitops_pods" {
-  targets         = discovery.kubernetes.gitops_pods.targets
+  targets         = discovery.relabel.gitops_pod_logs.output
   forward_to      = [loki.write.athena.receiver]
   client {
     kubeconfig_file = "/etc/alloy/hermes-observer.kubeconfig"

@@ -12,6 +12,8 @@ This stage reuses Athena's existing Prometheus, Grafana and Loki and Hermes' exi
 
 Hermes runs Alloy outside Kubernetes, where the default service discovery `.svc` hostname does not resolve. The metrics relabeling rules build `__address__` from the discovered Service ClusterIP and Service port, with brackets around IPv6 addresses. The original service hostname and port remain the `instance` label so existing metric series retain their identity. Headless Services and targets with missing or invalid address metadata are dropped. Hermes needs direct reachability to the discovered ClusterIPs. [Alloy service discovery metadata](https://grafana.com/docs/alloy/latest/reference/components/discovery/discovery.kubernetes/#service-role)
 
+GitOps pod logs carry `namespace`, `pod` and `container` stream labels copied from Kubernetes discovery metadata. The log source uses the original metadata, including the pod UID, to tail containers and keeps the existing `instance` and `job` labels. After reload, use a time range covering new log entries in Loki and check both `{namespace="gitops-dev", pod=~".+", container=~".+"}` and `{namespace="gitops-prod", pod=~".+", container=~".+"}`. Confirm the expected pods appear with their container names and existing `instance` and `job` values.
+
 ## Reviewed integration sequence (not performed)
 
 1. Review current Athena Prometheus/Grafana/Loki and Hermes Alloy configuration. Preserve existing jobs, retention, Docker log collection, Loki writer and alert routes; capture an authorized recovery copy before editing.
