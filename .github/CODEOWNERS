@@ -1,1 +1,7 @@
 /envs/prod/values.yaml @SwapnajXD
+/argocd/apps/** @SwapnajXD
+/argocd/projects/** @SwapnajXD
+/observability/alloy/** @SwapnajXD
+/observability/grafana/** @SwapnajXD
+/observability/kubernetes/** @SwapnajXD
+/observability/prometheus/** @SwapnajXD
