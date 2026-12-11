@@ -19,6 +19,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
+          persist-credentials: false
       - name: Verify changed image references against current app main
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
