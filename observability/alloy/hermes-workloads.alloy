@@ -11,7 +11,9 @@ discovery.kubernetes "gitops_pods" {
 loki.source.kubernetes "gitops_pods" {
   targets         = discovery.kubernetes.gitops_pods.targets
   forward_to      = [loki.write.athena.receiver]
-  kubeconfig_file = "/etc/alloy/hermes-observer.kubeconfig"
+  client {
+    kubeconfig_file = "/etc/alloy/hermes-observer.kubeconfig"
+  }
 }
 
 discovery.kubernetes "gitops_services" {
@@ -25,9 +27,9 @@ discovery.kubernetes "gitops_services" {
 discovery.relabel "gitops_metrics" {
   targets = discovery.kubernetes.gitops_services.targets
   rule {
-    source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_service_name"]
+    source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_service_name", "__meta_kubernetes_service_port_name"]
     separator     = ";"
-    regex         = "gitops-(dev|prod);gitops-platform-app|argocd;argocd-metrics"
+    regex         = "^(gitops-dev;gitops-platform-dev-gitops-platform-app;http|gitops-prod;gitops-platform-prod-gitops-platform-app;http|argocd;argocd-metrics;metrics)$"
     action        = "keep"
   }
   rule {
@@ -37,6 +39,12 @@ discovery.relabel "gitops_metrics" {
   rule {
     source_labels = ["__meta_kubernetes_service_name"]
     target_label  = "service"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_namespace"]
+    regex         = "gitops-(dev|prod)"
+    target_label  = "service"
+    replacement   = "gitops-platform-app"
   }
   rule {
     target_label = "cluster"
