@@ -27,7 +27,8 @@ namespacePolicy:
       memory: 512Mi
 networkPolicy:
   enabled: false
-  monitoringSourceCIDR: 10.10.10.11/32
+  # Documentation-only range; set the actual trusted scrape CIDR in a private values overlay.
+  monitoringSourceCIDR: 192.0.2.1/32
   traefikNamespace: kube-system
   traefikPodSelector:
     app.kubernetes.io/name: traefik
