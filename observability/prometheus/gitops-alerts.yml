@@ -1,0 +1,58 @@
+groups:
+  - name: gitops-platform
+    rules:
+      - alert: GitOpsApplicationMetricsUnavailable
+        expr: |
+          up{job="gitops_services",service="gitops-platform-app"} == 0
+          or absent(up{job="gitops_services",service="gitops-platform-app",namespace="gitops-dev"})
+          or absent(up{job="gitops_services",service="gitops-platform-app",namespace="gitops-prod"})
+        for: 2m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "GitOps application metrics are unavailable"
+          description: "No successful scrape for {{ $labels.namespace }} on Hermes for at least two minutes."
+
+      - alert: GitOpsApplicationHigh5xxRate
+        expr: |
+          (sum by (namespace) (rate(http_requests_total{namespace=~"gitops-(dev|prod)",status=~"5.."}[5m]))
+          / clamp_min(sum by (namespace) (rate(http_requests_total{namespace=~"gitops-(dev|prod)"}[5m])), 0.001)) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "GitOps application 5xx rate exceeds 5%"
+          description: "The 5xx response ratio for {{ $labels.namespace }} is above 5% for ten minutes."
+
+      - alert: GitOpsApplicationHighP95Latency
+        expr: |
+          histogram_quantile(0.95, sum by (namespace, le) (rate(http_request_duration_seconds_bucket{namespace=~"gitops-(dev|prod)"}[5m]))) > 1
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "GitOps application p95 latency exceeds one second"
+          description: "p95 latency for {{ $labels.namespace }} is above one second for ten minutes."
+
+      - alert: ArgoCDApplicationUnhealthy
+        expr: argocd_app_info{name=~"gitops-platform-(dev|prod)",health_status!="Healthy"} == 1
+        for: 5m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "Argo CD reports an unhealthy application"
+          description: "Argo CD application {{ $labels.name }} health is {{ $labels.health_status }}."
+
+      - alert: ArgoCDApplicationOutOfSync
+        expr: argocd_app_info{name=~"gitops-platform-(dev|prod)",sync_status!="Synced"} == 1
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "Argo CD application is not synced"
+          description: "Argo CD application {{ $labels.name }} sync state is {{ $labels.sync_status }}."

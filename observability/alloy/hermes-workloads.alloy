@@ -1,0 +1,61 @@
+// Merge this component fragment into the existing Hermes Alloy config.
+// It reuses the existing loki.write.athena component; do not add another collector.
+discovery.kubernetes "gitops_pods" {
+  role = "pod"
+  namespaces {
+    names = ["gitops-dev", "gitops-prod"]
+  }
+  kubeconfig_file = "/etc/alloy/hermes-observer.kubeconfig"
+}
+
+loki.source.kubernetes "gitops_pods" {
+  targets         = discovery.kubernetes.gitops_pods.targets
+  forward_to      = [loki.write.athena.receiver]
+  kubeconfig_file = "/etc/alloy/hermes-observer.kubeconfig"
+}
+
+discovery.kubernetes "gitops_services" {
+  role = "service"
+  namespaces {
+    names = ["argocd", "gitops-dev", "gitops-prod"]
+  }
+  kubeconfig_file = "/etc/alloy/hermes-observer.kubeconfig"
+}
+
+discovery.relabel "gitops_metrics" {
+  targets = discovery.kubernetes.gitops_services.targets
+  rule {
+    source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_service_name"]
+    separator     = ";"
+    regex         = "gitops-(dev|prod);gitops-platform-app|argocd;argocd-metrics"
+    action        = "keep"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_namespace"]
+    target_label  = "namespace"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_service_name"]
+    target_label  = "service"
+  }
+  rule {
+    target_label = "cluster"
+    replacement  = "hermes"
+  }
+}
+
+prometheus.scrape "gitops_services" {
+  targets         = discovery.relabel.gitops_metrics.output
+  scrape_interval = "30s"
+  job_name       = "gitops_services"
+  metrics_path    = "/metrics"
+  forward_to      = [prometheus.remote_write.athena.receiver]
+}
+
+// Athena Prometheus must have --web.enable-remote-write-receiver enabled and
+// firewall access restricted to Hermes before this target is enabled.
+prometheus.remote_write "athena" {
+  endpoint {
+    url = "http://10.10.10.10:9090/api/v1/write"
+  }
+}
