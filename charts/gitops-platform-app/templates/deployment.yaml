@@ -52,6 +52,13 @@ spec:
             - name: {{ $name }}
               value: {{ $value | toString | quote }}
             {{- end }}
+            {{- if .Values.runtime.imageDigestEnv.enabled }}
+            {{- if hasKey .Values.env "IMAGE_DIGEST" }}
+            {{- fail "env.IMAGE_DIGEST must be omitted when runtime.imageDigestEnv.enabled" }}
+            {{- end }}
+            - name: IMAGE_DIGEST
+              value: {{ required "image.digest is required for runtime.imageDigestEnv" .Values.image.digest | quote }}
+            {{- end }}
           startupProbe:
             httpGet:
               path: /readyz
@@ -75,3 +82,15 @@ spec:
             capabilities:
               drop:
                 - ALL
+          {{- if .Values.runtime.shm.enabled }}
+          volumeMounts:
+            - name: shm
+              mountPath: /dev/shm
+          {{- end }}
+      {{- if .Values.runtime.shm.enabled }}
+      volumes:
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ .Values.runtime.shm.sizeLimit | quote }}
+      {{- end }}

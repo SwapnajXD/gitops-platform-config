@@ -39,6 +39,12 @@ nameOverride: ""
 fullnameOverride: ""
 deployment:
   progressDeadlineSeconds: 600
+runtime:
+  imageDigestEnv:
+    enabled: false
+  shm:
+    enabled: false
+    sizeLimit: 16Mi
 service:
   port: 80
 containerPort: 3000
