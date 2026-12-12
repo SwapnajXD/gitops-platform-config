@@ -1,0 +1,48 @@
+replicaCount: 2
+
+image:
+  repository: ghcr.io/swapnajxd/deploylab
+  tag: sha-2bd8bca76f92c465fcba8a9d512fd01b5ca8a1a5
+  digest: sha256:8f936a5ae77ce956a89aace108f015d1a7a9c6b79eb6e79ecf2409fc006c8060
+  pullPolicy: IfNotPresent
+
+fullnameOverride: deploylab-prod
+
+runtime:
+  imageDigestEnv:
+    enabled: true
+  shm:
+    enabled: true
+    sizeLimit: 16Mi
+
+service:
+  port: 80
+containerPort: 3000
+
+ingress:
+  enabled: true
+  className: traefik
+  host: prod.deploylab.lab
+
+pdb:
+  enabled: true
+
+namespacePolicy:
+  resourceQuota:
+    enabled: false
+  limitRange:
+    enabled: false
+
+env:
+  APP_ENV: prod
+  ENABLE_EXPERIMENTS: "false"
+  LOG_LEVEL: info
+  PORT: "3000"
+
+resources:
+  requests:
+    cpu: 25m
+    memory: 64Mi
+  limits:
+    cpu: 200m
+    memory: 128Mi
