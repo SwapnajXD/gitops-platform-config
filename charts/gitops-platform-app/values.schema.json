@@ -161,15 +161,58 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "port"
+        "port",
+        "type"
       ],
       "properties": {
         "port": {
           "type": "integer",
           "minimum": 1,
           "maximum": 65535
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "ClusterIP",
+            "NodePort"
+          ]
+        },
+        "nodePort": {
+          "type": "integer",
+          "minimum": 30000,
+          "maximum": 32767
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "NodePort"
+              }
+            },
+            "required": ["type"]
+          },
+          "then": {
+            "required": ["nodePort"]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "ClusterIP"
+              }
+            },
+            "required": ["type"]
+          },
+          "then": {
+            "not": {
+              "required": ["nodePort"]
+            }
+          }
+        }
+      ]
     },
     "containerPort": {
       "type": "integer",

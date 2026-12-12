@@ -17,6 +17,8 @@ runtime:
 
 service:
   port: 80
+  type: NodePort
+  nodePort: 30082
 containerPort: 3000
 
 ingress:
