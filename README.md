@@ -37,8 +37,14 @@ request that updates one environment's image tag and digest. The
 `pull_request_target` workflow and validator run from the PR base commit; PR
 files are fetched as Git objects and read as data only. No PR workflow, script,
 test, hook, package manager or binary is executed by that privileged workflow.
-It accepts only the current application `main` commit at its published digest.
-Argo CD automatically syncs the reviewed config change after merge.
+It accepts only the current application `main` commit and verifies that the
+proposed digest exactly matches the manifest digest currently resolved by an
+anonymous, read-only HTTPS request to the approved public package
+`ghcr.io/swapnajxd/gitops-platform-app`. The chart default and any environment
+repository override must match that repository. Missing tags, registry errors,
+malformed manifests or digest mismatches fail validation. No registry
+credentials or extra runtime dependencies are used. Argo CD automatically
+syncs the reviewed config change after merge.
 
 The workflow publishes the `gitops/promotion-policy` commit status against the
 exact PR head SHA. It sets `pending` before validation and writes `success` only

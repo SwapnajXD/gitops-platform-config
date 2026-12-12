@@ -1,9 +1,12 @@
+import hashlib
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 
-from scripts.check_image_promotion import validate
+from scripts.check_image_promotion import resolve_registry_digest, validate
 from scripts.validate_promotion_pr import rollback_metadata, validate_pr
 
 
@@ -24,9 +27,13 @@ def repository_with_base(
     repo = Path(temporary.name)
     (repo / "envs/dev").mkdir(parents=True)
     (repo / "envs/prod").mkdir(parents=True)
+    (repo / "charts/gitops-platform-app").mkdir(parents=True)
     path = repo / "envs/dev/values.yaml"
     path.write_text(values)
     (repo / "envs/prod/values.yaml").write_text(prod_values if prod_values is not None else values)
+    (repo / "charts/gitops-platform-app/values.yaml").write_text(
+        "image:\n  repository: ghcr.io/swapnajxd/gitops-platform-app\n"
+    )
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.invalid"], check=True)
     subprocess.run(["git", "-C", str(repo), "config", "user.name", "test"], check=True)
@@ -123,7 +130,112 @@ class ImagePromotionPolicyTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         path.write_text(f'image:\n  tag: sha-{SHA}\n  digest: "{DIGEST}"\n')
 
-        self.assertTrue(validate(path, base, SHA))
+        with patch("scripts.check_image_promotion.resolve_registry_digest", return_value=DIGEST):
+            self.assertTrue(validate(path, base, SHA))
+
+    def test_rejects_digest_that_differs_from_registry_resolved_commit_tag(self):
+        temporary, path, base = repository_with_base(LEGACY)
+        self.addCleanup(temporary.cleanup)
+        incorrect = "sha256:" + "9" * 64
+        path.write_text(f"image:\n  tag: sha-{SHA}\n  digest: {incorrect}\n")
+
+        with patch("scripts.check_image_promotion.resolve_registry_digest", return_value=DIGEST):
+            with self.assertRaisesRegex(ValueError, "does not match the registry-resolved digest"):
+                validate(path, base, SHA)
+
+    def test_resolves_matching_digest_from_valid_ghcr_manifest(self):
+        manifest = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json"}'
+        digest = "sha256:" + hashlib.sha256(manifest).hexdigest()
+
+        class Response:
+            headers = {
+                "Content-Type": "application/vnd.oci.image.manifest.v1+json",
+                "Docker-Content-Digest": digest,
+            }
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, _limit):
+                return manifest
+
+        def opener(request, timeout):
+            self.assertEqual(request.full_url, f"https://ghcr.io/v2/swapnajxd/gitops-platform-app/manifests/sha-{SHA}")
+            self.assertEqual(timeout, 20)
+            return Response()
+
+        self.assertEqual(
+            resolve_registry_digest("ghcr.io/swapnajxd/gitops-platform-app", f"sha-{SHA}", opener=opener),
+            digest,
+        )
+
+    def test_rejects_unapproved_environment_repository(self):
+        temporary, path, base = repository_with_base(LEGACY)
+        self.addCleanup(temporary.cleanup)
+        path.write_text(
+            f"image:\n  repository: ghcr.io/attacker/other-image\n  tag: sha-{SHA}\n  digest: {DIGEST}\n"
+        )
+
+        with self.assertRaisesRegex(ValueError, "approved GHCR repository"):
+            validate(path, base, SHA)
+
+    def test_pr_validation_rejects_chart_repository_change(self):
+        temporary, path, base = repository_with_base(LEGACY)
+        self.addCleanup(temporary.cleanup)
+        repo = path.parents[2]
+        chart_values = repo / "charts/gitops-platform-app/values.yaml"
+        chart_values.write_text("image:\n  repository: ghcr.io/attacker/other-image\n")
+        subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "change image repository"], check=True)
+        head = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+        with self.assertRaisesRegex(ValueError, "proposed chart image repository"):
+            validate_pr(repo, base, head, SHA, "")
+
+    def test_missing_image_fails_closed(self):
+        def opener(_request, **_kwargs):
+            raise HTTPError("https://ghcr.io/manifest", 404, "missing", {}, None)
+
+        with self.assertRaisesRegex(ValueError, "image tag is missing"):
+            resolve_registry_digest("ghcr.io/swapnajxd/gitops-platform-app", f"sha-{SHA}", opener=opener)
+
+    def test_malformed_manifest_fails_closed(self):
+        body = b"not-json"
+        digest = "sha256:" + hashlib.sha256(body).hexdigest()
+
+        class Response:
+            headers = {
+                "Content-Type": "application/vnd.oci.image.manifest.v1+json",
+                "Docker-Content-Digest": digest,
+            }
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, _limit):
+                return body
+
+        with self.assertRaisesRegex(ValueError, "malformed manifest"):
+            resolve_registry_digest(
+                "ghcr.io/swapnajxd/gitops-platform-app",
+                f"sha-{SHA}",
+                opener=lambda *_args, **_kwargs: Response(),
+            )
+
+    def test_registry_failure_fails_closed(self):
+        def opener(_request, **_kwargs):
+            raise URLError("offline")
+
+        with self.assertRaisesRegex(ValueError, "registry lookup failed"):
+            resolve_registry_digest("ghcr.io/swapnajxd/gitops-platform-app", f"sha-{SHA}", opener=opener)
 
     def test_rejects_changed_reference_without_digest(self):
         temporary, path, base = repository_with_base(LEGACY)

@@ -9,7 +9,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.check_image_promotion import validate
+from scripts.check_image_promotion import (
+    APPROVED_IMAGE_REPOSITORY,
+    image_repository,
+    validate,
+)
 
 
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -65,6 +69,11 @@ def validate_pr(
             raise ValueError(f"{label} revision must be a full commit SHA")
     git(repository, "cat-file", "-e", f"{base_revision}^{{commit}}")
     git(repository, "cat-file", "-e", f"{head_revision}^{{commit}}")
+    chart_values_path = "charts/gitops-platform-app/values.yaml"
+    for label, revision in (("base", base_revision), ("proposed", head_revision)):
+        chart_values = git(repository, "show", f"{revision}:{chart_values_path}").decode("utf-8")
+        if image_repository(chart_values) != APPROVED_IMAGE_REPOSITORY:
+            raise ValueError(f"{label} chart image repository must match the approved GHCR repository")
     changed_paths = [
         path.decode("utf-8", errors="strict")
         for path in git(
