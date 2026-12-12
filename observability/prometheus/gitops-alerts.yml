@@ -16,8 +16,8 @@ groups:
 
       - alert: GitOpsApplicationHigh5xxRate
         expr: |
-          (sum by (namespace) (rate(http_requests_total{namespace=~"gitops-(dev|prod)",status=~"5.."}[5m]))
-          / clamp_min(sum by (namespace) (rate(http_requests_total{namespace=~"gitops-(dev|prod)"}[5m])), 0.001)) > 0.05
+          (sum by (namespace) (rate(http_requests_total{service="gitops-platform-app",namespace=~"gitops-(dev|prod)",status=~"5.."}[5m]))
+          / clamp_min(sum by (namespace) (rate(http_requests_total{service="gitops-platform-app",namespace=~"gitops-(dev|prod)"}[5m])), 0.001)) > 0.05
         for: 10m
         labels:
           severity: warning
@@ -28,7 +28,7 @@ groups:
 
       - alert: GitOpsApplicationHighP95Latency
         expr: |
-          histogram_quantile(0.95, sum by (namespace, le) (rate(http_request_duration_seconds_bucket{namespace=~"gitops-(dev|prod)"}[5m]))) > 1
+          histogram_quantile(0.95, sum by (namespace, le) (rate(http_request_duration_seconds_bucket{service="gitops-platform-app",namespace=~"gitops-(dev|prod)"}[5m]))) > 1
         for: 10m
         labels:
           severity: warning
@@ -56,3 +56,48 @@ groups:
         annotations:
           summary: "Argo CD application is not synced"
           description: "Argo CD application {{ $labels.name }} sync state is {{ $labels.sync_status }}."
+
+  - name: deploylab
+    rules:
+      - alert: DeployLabDevMetricsUnavailable
+        expr: |
+          up{job="deploylab_pods",service="deploylab",namespace="gitops-dev"} == 0
+          or absent(up{job="deploylab_pods",service="deploylab",namespace="gitops-dev"})
+        for: 2m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "DeployLab dev metrics are unavailable"
+          description: "One or more DeployLab pod scrapes are failing, or no DeployLab scrape targets exist in gitops-dev, for at least two minutes."
+
+      - alert: DeployLabDevHigh5xxRate
+        expr: |
+          (
+            sum by (namespace) (rate(http_requests_total{job="deploylab_pods",service="deploylab",namespace="gitops-dev",status=~"5.."}[5m]))
+            / sum by (namespace) (rate(http_requests_total{job="deploylab_pods",service="deploylab",namespace="gitops-dev"}[5m]))
+          ) > 0.05
+          and on (namespace)
+          (sum by (namespace) (rate(http_requests_total{job="deploylab_pods",service="deploylab",namespace="gitops-dev"}[5m])) > 0)
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "DeployLab dev 5xx rate exceeds 5%"
+          description: "The DeployLab 5xx response ratio in {{ $labels.namespace }} is above 5% during active request traffic."
+
+      - alert: DeployLabDevHighP95Latency
+        expr: |
+          (
+            histogram_quantile(0.95, sum by (namespace, le) (rate(http_request_duration_seconds_bucket{job="deploylab_pods",service="deploylab",namespace="gitops-dev"}[5m]))) > 1
+          )
+          and on (namespace)
+          (sum by (namespace) (rate(http_requests_total{job="deploylab_pods",service="deploylab",namespace="gitops-dev"}[5m])) > 0)
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "DeployLab dev p95 latency exceeds one second"
+          description: "DeployLab p95 latency in {{ $labels.namespace }} is above one second during active request traffic."
