@@ -57,9 +57,7 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body || '' }}
         run: |
           set -euo pipefail
-          APP_MAIN_SHA="$(git ls-remote https://github.com/SwapnajXD/gitops-platform-app.git refs/heads/main | awk 'NR == 1 {print $1}')"
-          [[ "$APP_MAIN_SHA" =~ ^[0-9a-f]{40}$ ]]
-          APP_MAIN_SHA="$APP_MAIN_SHA" python3 scripts/validate_promotion_pr.py
+          python3 scripts/validate_promotion_pr.py
 
   publish-result:
     needs: [publish-pending, validate]
