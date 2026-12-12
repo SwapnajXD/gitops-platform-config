@@ -5,9 +5,10 @@ import hashlib
 import json
 import re
 import subprocess
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
 from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 
 TAG = re.compile(r"^sha-([0-9a-f]{40})$")
@@ -20,6 +21,13 @@ MANIFEST_MEDIA_TYPES = {
     "application/vnd.oci.image.index.v1+json",
     "application/vnd.oci.image.manifest.v1+json",
 }
+GHCR_HOST = "ghcr.io"
+GHCR_TOKEN_QUERY = urlencode(
+    {"service": "ghcr.io", "scope": "repository:swapnajxd/gitops-platform-app:pull"}
+)
+GHCR_TOKEN_URL = f"https://ghcr.io/token?{GHCR_TOKEN_QUERY}"
+TOKEN_RESPONSE_LIMIT = 64 * 1024
+TOKEN_LIMIT = 8192
 
 
 def image_reference(text: str) -> tuple[str, str | None]:
@@ -77,37 +85,135 @@ def image_repository(text: str) -> str | None:
     return values[0] if values else None
 
 
+class _DenyRedirects(HTTPRedirectHandler):
+    """Do not forward registry requests or bearer tokens through redirects."""
+
+    def redirect_request(self, request, response, code, message, headers, new_url):
+        return None
+
+
+def _trusted_open(request: Request, timeout: int, opener=None):
+    parsed = urlsplit(request.full_url)
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname != GHCR_HOST
+        or parsed.port not in (None, 443)
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.fragment
+    ):
+        raise ValueError("registry authentication is restricted to trusted GHCR HTTPS endpoints")
+    token_endpoint = parsed.path == "/token" and parsed.query == GHCR_TOKEN_QUERY
+    manifest_endpoint = (
+        re.fullmatch(r"/v2/swapnajxd/gitops-platform-app/manifests/sha-[0-9a-f]{40}", parsed.path)
+        and not parsed.query
+    )
+    if not (token_endpoint or manifest_endpoint):
+        raise ValueError("registry request is outside the approved GHCR endpoints")
+    if opener is not None:
+        return opener(request, timeout=timeout)
+    return build_opener(_DenyRedirects()).open(request, timeout=timeout)
+
+
+def _read_token(opener=None) -> str:
+    request = Request(
+        GHCR_TOKEN_URL,
+        headers={"Accept": "application/json", "User-Agent": "gitops-image-promotion-validator"},
+    )
+    try:
+        with _trusted_open(request, 10, opener) as response:
+            if getattr(response, "geturl", lambda: request.full_url)() != request.full_url:
+                raise ValueError("GHCR token endpoint redirected unexpectedly")
+            body = response.read(TOKEN_RESPONSE_LIMIT + 1)
+    except HTTPError as error:
+        status = error.code
+        error.close()
+        raise ValueError(f"anonymous GHCR token request failed with HTTP {status}") from error
+    except (URLError, TimeoutError, OSError) as error:
+        raise ValueError("anonymous GHCR token request failed") from error
+
+    if len(body) > TOKEN_RESPONSE_LIMIT:
+        raise ValueError("GHCR token response exceeds the allowed size")
+    try:
+        payload = json.loads(body)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError("GHCR returned a malformed token response") from error
+    if not isinstance(payload, dict):
+        raise ValueError("GHCR returned a malformed token response")
+    token = payload.get("token")
+    if (
+        not isinstance(token, str)
+        or not token
+        or len(token) > TOKEN_LIMIT
+        or not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token)
+    ):
+        raise ValueError("GHCR returned a malformed token response")
+    return token
+
+
+def _manifest_response(request: Request, opener=None) -> tuple[bytes, str, str]:
+    with _trusted_open(request, 20, opener) as response:
+        if getattr(response, "geturl", lambda: request.full_url)() != request.full_url:
+            raise ValueError("GHCR manifest endpoint redirected unexpectedly")
+        body = response.read(4 * 1024 * 1024 + 1)
+        content_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip()
+        registry_digest = response.headers.get("Docker-Content-Digest", "")
+    return body, content_type, registry_digest
+
+
 def resolve_registry_digest(
     repository: str,
     tag: str,
     *,
-    opener=urlopen,
+    opener=None,
 ) -> str:
-    """Resolve the immutable manifest digest from the public approved GHCR package."""
+    """Resolve the manifest digest through the public GHCR Bearer flow only."""
     if repository != APPROVED_IMAGE_REPOSITORY:
         raise ValueError("image repository must match the approved GHCR repository")
     if not TAG.fullmatch(tag):
         raise ValueError("registry lookup requires a full commit SHA image tag")
-    request = Request(
-        f"https://ghcr.io/v2/swapnajxd/gitops-platform-app/manifests/{tag}",
-        headers={
-            "Accept": ", ".join(sorted(MANIFEST_MEDIA_TYPES)),
-            "User-Agent": "gitops-image-promotion-validator",
-        },
-    )
+    manifest_url = f"https://ghcr.io/v2/swapnajxd/gitops-platform-app/manifests/{tag}"
     try:
-        with opener(request, timeout=20) as response:
-            body = response.read(4 * 1024 * 1024 + 1)
-            content_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip()
-            registry_digest = response.headers.get("Docker-Content-Digest", "")
+        request = Request(
+            manifest_url,
+            headers={
+                "Accept": ", ".join(sorted(MANIFEST_MEDIA_TYPES)),
+                "User-Agent": "gitops-image-promotion-validator",
+            },
+        )
+        response = _manifest_response(request, opener)
     except HTTPError as error:
         status = error.code
         error.close()
         if status == 404:
             raise ValueError("image tag is missing from the approved GHCR repository") from error
-        raise ValueError(f"GHCR registry lookup failed with HTTP {status}") from error
+        if status != 401:
+            raise ValueError(f"GHCR registry lookup failed with HTTP {status}") from error
+        token = _read_token(opener)
+        authenticated_request = Request(
+            manifest_url,
+            headers={
+                "Accept": ", ".join(sorted(MANIFEST_MEDIA_TYPES)),
+                "Authorization": f"Bearer {token}",
+                "User-Agent": "gitops-image-promotion-validator",
+            },
+        )
+        try:
+            response = _manifest_response(authenticated_request, opener)
+        except HTTPError as retry_error:
+            status = retry_error.code
+            retry_error.close()
+            if status == 404:
+                raise ValueError("image tag is missing from the approved GHCR repository") from retry_error
+            if status == 401:
+                raise ValueError("GHCR manifest request remained unauthorized after one token retry") from retry_error
+            raise ValueError(f"GHCR registry lookup failed with HTTP {status}") from retry_error
+        except (URLError, TimeoutError, OSError) as error:
+            raise ValueError("GHCR registry lookup failed") from error
     except (URLError, TimeoutError, OSError) as error:
         raise ValueError("GHCR registry lookup failed") from error
+
+    body, content_type, registry_digest = response
 
     if len(body) > 4 * 1024 * 1024:
         raise ValueError("GHCR manifest response exceeds the allowed size")

@@ -1,4 +1,5 @@
 import hashlib
+import json
 import subprocess
 import tempfile
 import unittest
@@ -171,6 +172,121 @@ class ImagePromotionPolicyTests(unittest.TestCase):
             resolve_registry_digest("ghcr.io/swapnajxd/gitops-platform-app", f"sha-{SHA}", opener=opener),
             digest,
         )
+
+    def test_authenticates_anonymously_after_401_and_retries_once(self):
+        manifest = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json"}'
+        digest = "sha256:" + hashlib.sha256(manifest).hexdigest()
+        calls = []
+
+        class Response:
+            def __init__(self, body, headers=None):
+                self.body = body
+                self.headers = headers or {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, _limit):
+                return self.body
+
+        def opener(request, timeout):
+            calls.append(request)
+            self.assertIn(
+                request.full_url,
+                (
+                    "https://ghcr.io/token?service=ghcr.io&scope=repository%3Aswapnajxd%2Fgitops-platform-app%3Apull",
+                    f"https://ghcr.io/v2/swapnajxd/gitops-platform-app/manifests/sha-{SHA}",
+                ),
+            )
+            if request.full_url.startswith("https://ghcr.io/token?"):
+                self.assertEqual(timeout, 10)
+                self.assertIsNone(request.get_header("Authorization"))
+                return Response(json.dumps({"token": "anonymous-token"}).encode())
+            self.assertEqual(timeout, 20)
+            if request.get_header("Authorization") is None:
+                raise HTTPError(request.full_url, 401, "unauthorized", {}, None)
+            self.assertEqual(request.get_header("Authorization"), "Bearer anonymous-token")
+            return Response(
+                manifest,
+                {
+                    "Content-Type": "application/vnd.oci.image.manifest.v1+json",
+                    "Docker-Content-Digest": digest,
+                },
+            )
+
+        self.assertEqual(
+            resolve_registry_digest("ghcr.io/swapnajxd/gitops-platform-app", f"sha-{SHA}", opener=opener),
+            digest,
+        )
+        self.assertEqual(len(calls), 3)
+        self.assertNotIn("anonymous-token", calls[1].full_url)
+
+    def test_token_request_failure_fails_without_authenticated_retry(self):
+        calls = []
+
+        def opener(request, timeout):
+            calls.append(request)
+            if request.full_url.startswith("https://ghcr.io/token?"):
+                raise HTTPError(request.full_url, 500, "token service failure", {}, None)
+            raise HTTPError(request.full_url, 401, "unauthorized", {}, None)
+
+        with self.assertRaisesRegex(ValueError, "anonymous GHCR token request failed"):
+            resolve_registry_digest("ghcr.io/swapnajxd/gitops-platform-app", f"sha-{SHA}", opener=opener)
+        self.assertEqual(len(calls), 2)
+
+    def test_malformed_token_response_fails_closed(self):
+        calls = []
+
+        class Response:
+            headers = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, _limit):
+                return b'{"token": []}'
+
+        def opener(request, **_kwargs):
+            calls.append(request)
+            if request.full_url.startswith("https://ghcr.io/token?"):
+                return Response()
+            raise HTTPError(request.full_url, 401, "unauthorized", {}, None)
+
+        with self.assertRaisesRegex(ValueError, "malformed token response"):
+            resolve_registry_digest("ghcr.io/swapnajxd/gitops-platform-app", f"sha-{SHA}", opener=opener)
+        self.assertEqual(len(calls), 2)
+
+    def test_repeated_401_fails_after_exactly_one_authenticated_retry(self):
+        calls = []
+
+        class Response:
+            headers = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, _limit):
+                return b'{"token":"anonymous-token"}'
+
+        def opener(request, **_kwargs):
+            calls.append(request)
+            if request.full_url.startswith("https://ghcr.io/token?"):
+                return Response()
+            raise HTTPError(request.full_url, 401, "unauthorized", {}, None)
+
+        with self.assertRaisesRegex(ValueError, "remained unauthorized after one token retry"):
+            resolve_registry_digest("ghcr.io/swapnajxd/gitops-platform-app", f"sha-{SHA}", opener=opener)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls[-1].get_header("Authorization"), "Bearer anonymous-token")
 
     def test_rejects_unapproved_environment_repository(self):
         temporary, path, base = repository_with_base(LEGACY)
