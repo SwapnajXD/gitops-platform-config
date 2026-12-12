@@ -23,14 +23,35 @@ jobs:
       - name: Verify changed image references against current app main
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_BODY: ${{ github.event.pull_request.body || '' }}
         run: |
           set -euo pipefail
           APP_MAIN="$(git ls-remote https://github.com/SwapnajXD/gitops-platform-app.git refs/heads/main | awk 'NR == 1 {print $1}')"
           [[ "$APP_MAIN" =~ ^[0-9a-f]{40}$ ]]
-          while IFS= read -r VALUES_FILE; do
+
+          mapfile -t CHANGED_FILES < <(git diff --name-only "$BASE_SHA...HEAD")
+          if grep -qE '^Rollback-(Reason|Target-Revision):' <<< "$PR_BODY"; then
+            mapfile -t ROLLBACK_REASONS < <(sed -n 's/^Rollback-Reason:[[:space:]]*//p' <<< "$PR_BODY")
+            mapfile -t ROLLBACK_REVISIONS < <(sed -n 's/^Rollback-Target-Revision:[[:space:]]*//p' <<< "$PR_BODY")
+            [[ ${#ROLLBACK_REASONS[@]} -eq 1 && ${#ROLLBACK_REVISIONS[@]} -eq 1 ]]
+            [[ "${ROLLBACK_REASONS[0]}" =~ [^[:space:]] ]]
+            [[ "${ROLLBACK_REVISIONS[0]}" =~ ^[0-9a-f]{40}$ ]]
+            [[ ${#CHANGED_FILES[@]} -eq 1 ]]
+            VALUES_FILE="${CHANGED_FILES[0]}"
             case "$VALUES_FILE" in
-              envs/dev/values.yaml|envs/prod/values.yaml)
-                python3 scripts/check_image_promotion.py "$VALUES_FILE" "$BASE_SHA" "$APP_MAIN"
-                ;;
+              envs/dev/values.yaml|envs/prod/values.yaml) ;;
+              *) echo "Rollback PR may change only one environment values file." >&2; exit 1 ;;
             esac
-          done < <(git diff --name-only "$BASE_SHA...HEAD")
+            python3 scripts/check_image_promotion.py "$VALUES_FILE" "$BASE_SHA" "$APP_MAIN" \
+              --rollback-reason "${ROLLBACK_REASONS[0]}" \
+              --rollback-target-revision "${ROLLBACK_REVISIONS[0]}" \
+              --changed-path "$VALUES_FILE"
+          else
+            for VALUES_FILE in "${CHANGED_FILES[@]}"; do
+              case "$VALUES_FILE" in
+                envs/dev/values.yaml|envs/prod/values.yaml)
+                  python3 scripts/check_image_promotion.py "$VALUES_FILE" "$BASE_SHA" "$APP_MAIN"
+                  ;;
+              esac
+            done
+          fi
