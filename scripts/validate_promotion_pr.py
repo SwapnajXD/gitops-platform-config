@@ -10,6 +10,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.check_image_promotion import (
+    APPLICATIONS,
+    APPLICATIONS_BY_PATH,
     APPROVED_IMAGE_REPOSITORY,
     image_repository,
     validate,
@@ -17,7 +19,7 @@ from scripts.check_image_promotion import (
 
 
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
-ENVIRONMENT_FILES = {"envs/dev/values.yaml", "envs/prod/values.yaml"}
+ENVIRONMENT_FILES = set(APPLICATIONS_BY_PATH)
 POLICY_FILES = {
     ".github/workflows/promotion-freshness.yml",
     "scripts/check_image_promotion.py",
@@ -33,6 +35,24 @@ def git(repository: Path, *arguments: str) -> bytes:
         check=True,
         capture_output=True,
     ).stdout
+
+
+def latest_source_main_revision(application_name: str) -> str:
+    """Resolve main only for a repository selected from the trusted application map."""
+    application = APPLICATIONS.get(application_name)
+    if application is None:
+        raise ValueError("application is not in the trusted promotion mapping")
+    source_url = f"https://github.com/{application['source_repository']}.git"
+    output = subprocess.run(
+        ["git", "ls-remote", "--exit-code", source_url, "refs/heads/main"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    matches = [line.split() for line in output if line.split()[-1:] == ["refs/heads/main"]]
+    if len(matches) != 1 or len(matches[0]) != 2 or not FULL_SHA.fullmatch(matches[0][0]):
+        raise ValueError(f"could not resolve a valid main revision for {application['source_repository']}")
+    return matches[0][0]
 
 
 def rollback_metadata(body: str) -> tuple[str | None, str | None]:
@@ -61,10 +81,9 @@ def validate_pr(
     repository: Path,
     base_revision: str,
     head_revision: str,
-    app_main_revision: str,
     body: str,
 ) -> None:
-    for label, revision in (("base", base_revision), ("head", head_revision), ("application main", app_main_revision)):
+    for label, revision in (("base", base_revision), ("head", head_revision)):
         if not FULL_SHA.fullmatch(revision):
             raise ValueError(f"{label} revision must be a full commit SHA")
     git(repository, "cat-file", "-e", f"{base_revision}^{{commit}}")
@@ -88,6 +107,10 @@ def validate_pr(
     ]
     reason, target_revision = rollback_metadata(body)
 
+    def source_revision_for(values_file: str) -> str:
+        application_name, _environment = APPLICATIONS_BY_PATH[values_file]
+        return latest_source_main_revision(application_name)
+
     if reason is not None or target_revision is not None:
         if len(changed_paths) != 1 or changed_paths[0] not in ENVIRONMENT_FILES:
             raise ValueError("rollback pull requests may change only one environment values file")
@@ -95,7 +118,7 @@ def validate_pr(
         validate(
             repository / values_file,
             base_revision,
-            app_main_revision,
+            "0" * 40,
             rollback_reason=reason,
             rollback_target_revision=target_revision,
             changed_paths=changed_paths,
@@ -125,7 +148,8 @@ def validate_pr(
         validate(
             repository / values_file,
             base_revision,
-            app_main_revision,
+            source_revision_for(values_file),
+            changed_paths=changed_paths,
             head_revision=head_revision,
         )
 
@@ -136,7 +160,6 @@ if __name__ == "__main__":
             Path(os.environ["GITHUB_WORKSPACE"]),
             os.environ["BASE_SHA"],
             os.environ["HEAD_SHA"],
-            os.environ["APP_MAIN_SHA"],
             os.environ.get("PR_BODY", ""),
         )
     except (KeyError, OSError, subprocess.CalledProcessError, UnicodeDecodeError, ValueError) as error:

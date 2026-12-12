@@ -15,6 +15,37 @@ TAG = re.compile(r"^sha-([0-9a-f]{40})$")
 DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 SOURCE_SHA = re.compile(r"^[0-9a-f]{40}$")
 APPROVED_IMAGE_REPOSITORY = "ghcr.io/swapnajxd/gitops-platform-app"
+APPLICATIONS = {
+    "gitops-platform-app": {
+        "source_repository": "SwapnajXD/gitops-platform-app",
+        "image_repository": APPROVED_IMAGE_REPOSITORY,
+        "registry_path": "swapnajxd/gitops-platform-app",
+        "environment_paths": {
+            "dev": "envs/dev/values.yaml",
+            "prod": "envs/prod/values.yaml",
+        },
+        "require_environment_repository": False,
+    },
+    "deploylab": {
+        "source_repository": "SwapnajXD/DeployLab",
+        "image_repository": "ghcr.io/swapnajxd/deploylab",
+        "registry_path": "swapnajxd/deploylab",
+        "environment_paths": {
+            "dev": "envs/deploylab/dev/values.yaml",
+            "prod": "envs/deploylab/prod/values.yaml",
+        },
+        "require_environment_repository": True,
+    },
+}
+APPLICATIONS_BY_PATH = {
+    path: (name, environment)
+    for name, application in APPLICATIONS.items()
+    for environment, path in application["environment_paths"].items()
+}
+REGISTRY_REPOSITORIES = {
+    application["image_repository"]: application["registry_path"]
+    for application in APPLICATIONS.values()
+}
 MANIFEST_MEDIA_TYPES = {
     "application/vnd.docker.distribution.manifest.list.v2+json",
     "application/vnd.docker.distribution.manifest.v2+json",
@@ -22,12 +53,24 @@ MANIFEST_MEDIA_TYPES = {
     "application/vnd.oci.image.manifest.v1+json",
 }
 GHCR_HOST = "ghcr.io"
-GHCR_TOKEN_QUERY = urlencode(
-    {"service": "ghcr.io", "scope": "repository:swapnajxd/gitops-platform-app:pull"}
-)
-GHCR_TOKEN_URL = f"https://ghcr.io/token?{GHCR_TOKEN_QUERY}"
+GHCR_TOKEN_URLS = {
+    f"https://{GHCR_HOST}/token?{urlencode({'service': GHCR_HOST, 'scope': f'repository:{registry_path}:pull'})}"
+    for registry_path in REGISTRY_REPOSITORIES.values()
+}
 TOKEN_RESPONSE_LIMIT = 64 * 1024
 TOKEN_LIMIT = 8192
+
+
+def _registry_path(repository: str) -> str:
+    try:
+        return REGISTRY_REPOSITORIES[repository]
+    except KeyError as error:
+        raise ValueError("image repository must match an approved application mapping") from error
+
+
+def _token_url(registry_path: str) -> str:
+    query = urlencode({"service": GHCR_HOST, "scope": f"repository:{registry_path}:pull"})
+    return f"https://{GHCR_HOST}/token?{query}"
 
 
 def image_reference(text: str) -> tuple[str, str | None]:
@@ -103,11 +146,11 @@ def _trusted_open(request: Request, timeout: int, opener=None):
         or parsed.fragment
     ):
         raise ValueError("registry authentication is restricted to trusted GHCR HTTPS endpoints")
-    token_endpoint = parsed.path == "/token" and parsed.query == GHCR_TOKEN_QUERY
-    manifest_endpoint = (
-        re.fullmatch(r"/v2/swapnajxd/gitops-platform-app/manifests/sha-[0-9a-f]{40}", parsed.path)
-        and not parsed.query
-    )
+    token_endpoint = request.full_url in GHCR_TOKEN_URLS
+    manifest_endpoint = any(
+        re.fullmatch(rf"/v2/{re.escape(registry_path)}/manifests/sha-[0-9a-f]{{40}}", parsed.path)
+        for registry_path in REGISTRY_REPOSITORIES.values()
+    ) and not parsed.query
     if not (token_endpoint or manifest_endpoint):
         raise ValueError("registry request is outside the approved GHCR endpoints")
     if opener is not None:
@@ -115,9 +158,10 @@ def _trusted_open(request: Request, timeout: int, opener=None):
     return build_opener(_DenyRedirects()).open(request, timeout=timeout)
 
 
-def _read_token(opener=None) -> str:
+def _read_token(registry_path: str, opener=None) -> str:
+    token_url = _token_url(registry_path)
     request = Request(
-        GHCR_TOKEN_URL,
+        token_url,
         headers={"Accept": "application/json", "User-Agent": "gitops-image-promotion-validator"},
     )
     try:
@@ -168,11 +212,10 @@ def resolve_registry_digest(
     opener=None,
 ) -> str:
     """Resolve the manifest digest through the public GHCR Bearer flow only."""
-    if repository != APPROVED_IMAGE_REPOSITORY:
-        raise ValueError("image repository must match the approved GHCR repository")
+    registry_path = _registry_path(repository)
     if not TAG.fullmatch(tag):
         raise ValueError("registry lookup requires a full commit SHA image tag")
-    manifest_url = f"https://ghcr.io/v2/swapnajxd/gitops-platform-app/manifests/{tag}"
+    manifest_url = f"https://{GHCR_HOST}/v2/{registry_path}/manifests/{tag}"
     try:
         request = Request(
             manifest_url,
@@ -189,7 +232,7 @@ def resolve_registry_digest(
             raise ValueError("image tag is missing from the approved GHCR repository") from error
         if status != 401:
             raise ValueError(f"GHCR registry lookup failed with HTTP {status}") from error
-        token = _read_token(opener)
+        token = _read_token(registry_path, opener)
         authenticated_request = Request(
             manifest_url,
             headers={
@@ -279,6 +322,45 @@ def _git_file_at_revision(repository: str, revision: str, relative_path: str) ->
     ).stdout
 
 
+def _git_file_at_revision_if_present(repository: str, revision: str, relative_path: str) -> str | None:
+    paths = _git_output(repository, "ls-tree", "-r", "--name-only", revision, "--", relative_path)
+    if relative_path not in paths.splitlines():
+        return None
+    return _git_file_at_revision(repository, revision, relative_path)
+
+
+def _validate_environment_repository(text: str, application: dict, label: str) -> None:
+    repository_override = image_repository(text)
+    expected = application["image_repository"]
+    if application["require_environment_repository"]:
+        if repository_override != expected:
+            raise ValueError(
+                f"{label} image repository must match the approved application repository (approved GHCR repository)"
+            )
+    elif repository_override not in (None, expected):
+        raise ValueError(
+            f"{label} image repository must match the approved application repository (approved GHCR repository)"
+        )
+
+
+def _validate_promotion_reference(
+    application: dict,
+    new: tuple[str, str | None],
+    source_main_revision: str,
+) -> bool:
+    match = TAG.fullmatch(new[0])
+    if not match:
+        raise ValueError("promoted image tag must be sha- plus a full commit SHA")
+    if not new[1] or not DIGEST.fullmatch(new[1]):
+        raise ValueError("promoted image must include a valid immutable sha256 digest")
+    if not SOURCE_SHA.fullmatch(source_main_revision) or match.group(1) != source_main_revision:
+        raise ValueError("image commit is stale or differs from the current application main")
+    resolved_digest = resolve_registry_digest(application["image_repository"], new[0])
+    if new[1] != resolved_digest:
+        raise ValueError("image digest does not match the registry-resolved digest for its commit tag")
+    return True
+
+
 def _validate_rollback(
     repository: str,
     relative_path: Path,
@@ -289,6 +371,7 @@ def _validate_rollback(
     reason: str | None,
     target_revision: str | None,
     changed_paths: list[str] | None,
+    application: dict,
 ) -> bool:
     if not reason or not reason.strip():
         raise ValueError("rollback reason is required")
@@ -296,7 +379,7 @@ def _validate_rollback(
         raise ValueError("rollback target must be a full config commit SHA")
 
     environment_path = relative_path.as_posix()
-    if environment_path not in {"envs/dev/values.yaml", "envs/prod/values.yaml"}:
+    if environment_path not in application["environment_paths"].values():
         raise ValueError("rollback may change only one environment values file")
     if changed_paths != [environment_path]:
         raise ValueError("rollback pull requests may change only the selected environment values file")
@@ -308,8 +391,7 @@ def _validate_rollback(
         raise ValueError("rollback target must belong to the base branch first-parent history")
 
     historical_text = _git_file_at_revision(repository, target_revision, environment_path)
-    if image_repository(historical_text) not in (None, APPROVED_IMAGE_REPOSITORY):
-        raise ValueError("historical image repository does not match the approved GHCR repository")
+    _validate_environment_repository(historical_text, application, "historical")
     historical = image_reference(historical_text)
     if historical[1] is None or not DIGEST.fullmatch(historical[1]):
         raise ValueError("rollback target must be a historical immutable tag and digest")
@@ -342,20 +424,41 @@ def validate(
     changed_paths: list[str] | None = None,
     head_revision: str | None = None,
 ) -> bool:
-    repository = _git_output(str(values_path.resolve().parent), "rev-parse", "--show-toplevel")
+    directory = values_path.resolve().parent
+    while not directory.is_dir():
+        directory = directory.parent
+    repository = _git_output(str(directory), "rev-parse", "--show-toplevel")
     relative_path = values_path.resolve().relative_to(repository)
-    base_text = _git_file_at_revision(repository, base_revision, relative_path.as_posix())
+    relative_name = relative_path.as_posix()
+    application_name, environment = APPLICATIONS_BY_PATH.get(relative_name, (None, None))
+    if application_name is None:
+        raise ValueError("environment values file is not approved for image promotion")
+    application = APPLICATIONS[application_name]
+    base_text = _git_file_at_revision_if_present(repository, base_revision, relative_name)
     head_text = (
-        _git_file_at_revision(repository, head_revision, relative_path.as_posix())
+        _git_file_at_revision(repository, head_revision, relative_name)
         if head_revision is not None
         else values_path.read_text()
     )
-    old = image_reference(base_text)
     new = image_reference(head_text)
-    for label, text in (("base", base_text), ("proposed", head_text)):
-        repository_override = image_repository(text)
-        if repository_override not in (None, APPROVED_IMAGE_REPOSITORY):
-            raise ValueError(f"{label} image repository must match the approved GHCR repository")
+    _validate_environment_repository(head_text, application, "proposed")
+
+    if base_text is None:
+        if rollback_reason is not None or rollback_target_revision is not None:
+            raise ValueError("rollback requires an existing environment image reference")
+        if application_name != "deploylab" or changed_paths != [relative_name]:
+            raise ValueError("initial image registration must add only one approved DeployLab environment file")
+        if environment == "prod":
+            dev_path = application["environment_paths"]["dev"]
+            dev_text = _git_file_at_revision(repository, base_revision, dev_path)
+            _validate_environment_repository(dev_text, application, "dev")
+            dev_reference = image_reference(dev_text)
+            if dev_reference != new:
+                raise ValueError("initial production registration must match the image already promoted to dev")
+        return _validate_promotion_reference(application, new, app_main_revision)
+
+    _validate_environment_repository(base_text, application, "base")
+    old = image_reference(base_text)
     if rollback_reason is not None or rollback_target_revision is not None:
         return _validate_rollback(
             repository,
@@ -367,20 +470,11 @@ def validate(
             rollback_reason,
             rollback_target_revision,
             changed_paths,
+            application,
         )
     if old == new:
         return False
-    match = TAG.fullmatch(new[0])
-    if not match:
-        raise ValueError("promoted image tag must be sha- plus a full commit SHA")
-    if not new[1] or not DIGEST.fullmatch(new[1]):
-        raise ValueError("promoted image must include a valid immutable sha256 digest")
-    if match.group(1) != app_main_revision:
-        raise ValueError("image commit is stale or differs from the current application main")
-    resolved_digest = resolve_registry_digest(APPROVED_IMAGE_REPOSITORY, new[0])
-    if new[1] != resolved_digest:
-        raise ValueError("image digest does not match the registry-resolved digest for its commit tag")
-    return True
+    return _validate_promotion_reference(application, new, app_main_revision)
 
 
 if __name__ == "__main__":

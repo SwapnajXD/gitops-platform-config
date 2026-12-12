@@ -8,11 +8,13 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
 from scripts.check_image_promotion import resolve_registry_digest, validate
-from scripts.validate_promotion_pr import rollback_metadata, validate_pr
+from scripts.validate_promotion_pr import latest_source_main_revision, rollback_metadata, validate_pr
 
 
 SHA = "a" * 40
 DIGEST = "sha256:" + "b" * 64
+DEPLOYLAB_SHA = "2bd8bca76f92c465fcba8a9d512fd01b5ca8a1a5"
+DEPLOYLAB_DIGEST = "sha256:8f936a5ae77ce956a89aace108f015d1a7a9c6b79eb6e79ecf2409fc006c8060"
 TARGET_SHA = "d" * 40
 TARGET_DIGEST = "sha256:" + "e" * 64
 SIDE_SHA = "f" * 40
@@ -57,6 +59,42 @@ def commit_file(repo: Path, path: Path, text: str, message: str) -> str:
     ).stdout.strip()
 
 
+def deploylab_repository_with_base(dev_values: str | None = None) -> tuple[tempfile.TemporaryDirectory, Path, str]:
+    temporary = tempfile.TemporaryDirectory()
+    repo = Path(temporary.name)
+    (repo / "envs/dev").mkdir(parents=True)
+    (repo / "envs/prod").mkdir(parents=True)
+    (repo / "charts/gitops-platform-app").mkdir(parents=True)
+    (repo / "envs/dev/values.yaml").write_text(LEGACY)
+    (repo / "envs/prod/values.yaml").write_text(LEGACY)
+    (repo / "charts/gitops-platform-app/values.yaml").write_text(
+        "image:\n  repository: ghcr.io/swapnajxd/gitops-platform-app\n"
+    )
+    path = repo / "envs/deploylab/dev/values.yaml"
+    if dev_values is not None:
+        path.parent.mkdir(parents=True)
+        path.write_text(dev_values)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.invalid"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "test"], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "base"], check=True)
+    base = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    return temporary, path, base
+
+
+def deploylab_values(tag: str, digest: str) -> str:
+    return (
+        "image:\n"
+        "  repository: ghcr.io/swapnajxd/deploylab\n"
+        f"  tag: {tag}\n"
+        f"  digest: {digest}\n"
+    )
+
+
 class ImagePromotionPolicyTests(unittest.TestCase):
     def test_pr_validation_reads_head_commit_and_accepts_historical_rollback(self):
         old_values = f"image:\n  tag: sha-{TARGET_SHA}\n  digest: {TARGET_DIGEST}\n"
@@ -75,7 +113,6 @@ class ImagePromotionPolicyTests(unittest.TestCase):
             repo,
             base_revision,
             head_revision,
-            "c" * 40,
             f"Rollback-Reason: Restore dev\nRollback-Target-Revision: {target_revision}",
         )
 
@@ -106,8 +143,8 @@ class ImagePromotionPolicyTests(unittest.TestCase):
         ).stdout.strip()
 
         with self.assertRaisesRegex(ValueError, "Policy-Change: yes"):
-            validate_pr(repo, base_revision, head_revision, SHA, "")
-        validate_pr(repo, base_revision, head_revision, SHA, "Policy-Change: yes\n")
+            validate_pr(repo, base_revision, head_revision, "")
+        validate_pr(repo, base_revision, head_revision, "Policy-Change: yes\n")
 
         path.write_text(f"image:\n  tag: sha-{SHA}\n  digest: {DIGEST}\n")
         subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
@@ -117,7 +154,7 @@ class ImagePromotionPolicyTests(unittest.TestCase):
             check=True, capture_output=True, text=True,
         ).stdout.strip()
         with self.assertRaisesRegex(ValueError, "isolated"):
-            validate_pr(repo, base_revision, mixed_head, SHA, "Policy-Change: yes\n")
+            validate_pr(repo, base_revision, mixed_head, "Policy-Change: yes\n")
 
     def test_allows_unrelated_values_change_with_unchanged_legacy_reference(self):
         temporary, path, base = repository_with_base(f"replicaCount: 1\n{LEGACY}")
@@ -224,6 +261,57 @@ class ImagePromotionPolicyTests(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         self.assertNotIn("anonymous-token", calls[1].full_url)
 
+    def test_deploylab_uses_only_its_mapped_ghcr_token_scope_and_manifest_path(self):
+        manifest = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json"}'
+        digest = "sha256:" + hashlib.sha256(manifest).hexdigest()
+        calls = []
+
+        class Response:
+            def __init__(self, body, headers=None):
+                self.body = body
+                self.headers = headers or {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, _limit):
+                return self.body
+
+        def opener(request, timeout):
+            calls.append(request)
+            if request.full_url.startswith("https://ghcr.io/token?"):
+                self.assertEqual(
+                    request.full_url,
+                    "https://ghcr.io/token?service=ghcr.io&scope=repository%3Aswapnajxd%2Fdeploylab%3Apull",
+                )
+                self.assertEqual(timeout, 10)
+                self.assertIsNone(request.get_header("Authorization"))
+                return Response(b'{"token":"deploylab-anonymous-token"}')
+            self.assertEqual(
+                request.full_url,
+                f"https://ghcr.io/v2/swapnajxd/deploylab/manifests/sha-{DEPLOYLAB_SHA}",
+            )
+            self.assertEqual(timeout, 20)
+            if request.get_header("Authorization") is None:
+                raise HTTPError(request.full_url, 401, "unauthorized", {}, None)
+            self.assertEqual(request.get_header("Authorization"), "Bearer deploylab-anonymous-token")
+            return Response(
+                manifest,
+                {
+                    "Content-Type": "application/vnd.oci.image.manifest.v1+json",
+                    "Docker-Content-Digest": digest,
+                },
+            )
+
+        self.assertEqual(
+            resolve_registry_digest("ghcr.io/swapnajxd/deploylab", f"sha-{DEPLOYLAB_SHA}", opener=opener),
+            digest,
+        )
+        self.assertEqual(len(calls), 3)
+
     def test_token_request_failure_fails_without_authenticated_retry(self):
         calls = []
 
@@ -311,7 +399,7 @@ class ImagePromotionPolicyTests(unittest.TestCase):
         ).stdout.strip()
 
         with self.assertRaisesRegex(ValueError, "proposed chart image repository"):
-            validate_pr(repo, base, head, SHA, "")
+            validate_pr(repo, base, head, "")
 
     def test_missing_image_fails_closed(self):
         def opener(_request, **_kwargs):
@@ -379,6 +467,186 @@ class ImagePromotionPolicyTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "stale"):
             validate(path, base, "c" * 40)
+
+    def test_accepts_initial_deploylab_dev_registration_with_current_registry_digest(self):
+        temporary, path, base = deploylab_repository_with_base()
+        self.addCleanup(temporary.cleanup)
+        path.parent.mkdir(parents=True)
+        path.write_text(deploylab_values(f"sha-{DEPLOYLAB_SHA}", DEPLOYLAB_DIGEST))
+        head = commit_file(path.parents[3], path, path.read_text(), "register DeployLab dev image")
+
+        with patch("scripts.check_image_promotion.resolve_registry_digest", return_value=DEPLOYLAB_DIGEST) as resolve:
+            self.assertTrue(
+                validate(
+                    path,
+                    base,
+                    DEPLOYLAB_SHA,
+                    changed_paths=["envs/deploylab/dev/values.yaml"],
+                    head_revision=head,
+                )
+            )
+        resolve.assert_called_once_with("ghcr.io/swapnajxd/deploylab", f"sha-{DEPLOYLAB_SHA}")
+
+    def test_initial_deploylab_production_registration_requires_dev_to_match(self):
+        dev = deploylab_values(f"sha-{DEPLOYLAB_SHA}", DEPLOYLAB_DIGEST)
+        temporary, path, base = deploylab_repository_with_base(dev)
+        self.addCleanup(temporary.cleanup)
+        prod_path = path.parents[1] / "prod/values.yaml"
+        prod_path.parent.mkdir(parents=True)
+        prod_path.write_text(dev)
+        head = commit_file(path.parents[3], prod_path, dev, "register DeployLab prod image")
+
+        with patch("scripts.check_image_promotion.resolve_registry_digest", return_value=DEPLOYLAB_DIGEST):
+            self.assertTrue(
+                validate(
+                    prod_path,
+                    base,
+                    DEPLOYLAB_SHA,
+                    changed_paths=["envs/deploylab/prod/values.yaml"],
+                    head_revision=head,
+                )
+            )
+
+        prod_path.write_text(deploylab_values(f"sha-{DEPLOYLAB_SHA}", "sha256:" + "9" * 64))
+        mismatch_head = commit_file(
+            path.parents[3], prod_path, prod_path.read_text(), "try different DeployLab prod image"
+        )
+        with self.assertRaisesRegex(ValueError, "match the image already promoted to dev"):
+            validate(
+                prod_path,
+                base,
+                DEPLOYLAB_SHA,
+                changed_paths=["envs/deploylab/prod/values.yaml"],
+                head_revision=mismatch_head,
+            )
+
+    def test_accepts_normal_deploylab_promotion_at_current_source_sha(self):
+        old = deploylab_values(f"sha-{'c' * 40}", "sha256:" + "3" * 64)
+        temporary, path, base = deploylab_repository_with_base(old)
+        self.addCleanup(temporary.cleanup)
+        new = deploylab_values(f"sha-{DEPLOYLAB_SHA}", DEPLOYLAB_DIGEST)
+        head = commit_file(path.parents[3], path, new, "promote DeployLab dev image")
+
+        with patch("scripts.check_image_promotion.resolve_registry_digest", return_value=DEPLOYLAB_DIGEST) as resolve:
+            self.assertTrue(
+                validate(
+                    path,
+                    base,
+                    DEPLOYLAB_SHA,
+                    head_revision=head,
+                )
+            )
+        resolve.assert_called_once_with("ghcr.io/swapnajxd/deploylab", f"sha-{DEPLOYLAB_SHA}")
+
+    def test_accepts_deploylab_rollback_to_exact_historical_reference(self):
+        release_a = deploylab_values(f"sha-{TARGET_SHA}", TARGET_DIGEST)
+        temporary, path, target_revision = deploylab_repository_with_base(release_a)
+        self.addCleanup(temporary.cleanup)
+        repo = path.parents[3]
+        base_revision = commit_file(
+            repo,
+            path,
+            deploylab_values(f"sha-{DEPLOYLAB_SHA}", DEPLOYLAB_DIGEST),
+            "promote DeployLab release B",
+        )
+        path.write_text(release_a)
+
+        self.assertTrue(
+            validate(
+                path,
+                base_revision,
+                DEPLOYLAB_SHA,
+                rollback_reason="Restore the previously accepted DeployLab dev image",
+                rollback_target_revision=target_revision,
+                changed_paths=["envs/deploylab/dev/values.yaml"],
+            )
+        )
+
+    def test_rejects_cross_application_deploylab_image_reference(self):
+        old = deploylab_values(f"sha-{'c' * 40}", "sha256:" + "3" * 64)
+        temporary, path, base = deploylab_repository_with_base(old)
+        self.addCleanup(temporary.cleanup)
+        path.write_text(
+            "image:\n"
+            "  repository: ghcr.io/swapnajxd/gitops-platform-app\n"
+            f"  tag: sha-{DEPLOYLAB_SHA}\n"
+            f"  digest: {DEPLOYLAB_DIGEST}\n"
+        )
+
+        with self.assertRaisesRegex(ValueError, "approved application repository"):
+            validate(path, base, DEPLOYLAB_SHA)
+
+        with self.assertRaisesRegex(ValueError, "approved application mapping"):
+            resolve_registry_digest("ghcr.io/swapnajxd/gitops-platform-app/../../attacker", f"sha-{DEPLOYLAB_SHA}")
+
+    def test_pr_validator_uses_mapped_deploylab_source_revision_and_keeps_initial_change_isolated(self):
+        temporary, path, base = deploylab_repository_with_base()
+        self.addCleanup(temporary.cleanup)
+        path.parent.mkdir(parents=True)
+        path.write_text(deploylab_values(f"sha-{DEPLOYLAB_SHA}", DEPLOYLAB_DIGEST))
+        head = commit_file(path.parents[3], path, path.read_text(), "register DeployLab dev image")
+
+        with patch("scripts.check_image_promotion.resolve_registry_digest", return_value=DEPLOYLAB_DIGEST), patch(
+            "scripts.validate_promotion_pr.latest_source_main_revision", return_value=DEPLOYLAB_SHA
+        ) as source_revision:
+            validate_pr(
+                path.parents[3],
+                base,
+                head,
+                "",
+            )
+        source_revision.assert_called_once_with("deploylab")
+
+        with patch("scripts.check_image_promotion.resolve_registry_digest", return_value=DEPLOYLAB_DIGEST), patch(
+            "scripts.validate_promotion_pr.latest_source_main_revision", return_value="c" * 40
+        ):
+            with self.assertRaisesRegex(ValueError, "stale"):
+                validate_pr(path.parents[3], base, head, "")
+
+    def test_source_main_lookup_uses_only_the_trusted_repository_mapping(self):
+        with patch(
+            "scripts.validate_promotion_pr.subprocess.run",
+            return_value=type("Result", (), {"stdout": f"{DEPLOYLAB_SHA}\trefs/heads/main\n"})(),
+        ) as run:
+            self.assertEqual(latest_source_main_revision("deploylab"), DEPLOYLAB_SHA)
+        self.assertEqual(
+            run.call_args.args[0],
+            [
+                "git",
+                "ls-remote",
+                "--exit-code",
+                "https://github.com/SwapnajXD/DeployLab.git",
+                "refs/heads/main",
+            ],
+        )
+
+        with self.assertRaisesRegex(ValueError, "trusted promotion mapping"):
+            latest_source_main_revision("attacker-controlled-repository")
+
+    def test_rejects_cross_application_reference_in_deploylab_rollback_history(self):
+        cross_application_target = deploylab_values(f"sha-{TARGET_SHA}", TARGET_DIGEST).replace(
+            "ghcr.io/swapnajxd/deploylab", "ghcr.io/swapnajxd/gitops-platform-app"
+        )
+        temporary, path, target_revision = deploylab_repository_with_base(cross_application_target)
+        self.addCleanup(temporary.cleanup)
+        repo = path.parents[3]
+        base_revision = commit_file(
+            repo,
+            path,
+            deploylab_values(f"sha-{DEPLOYLAB_SHA}", DEPLOYLAB_DIGEST),
+            "promote DeployLab image",
+        )
+        path.write_text(deploylab_values(f"sha-{TARGET_SHA}", TARGET_DIGEST))
+
+        with self.assertRaisesRegex(ValueError, "historical image repository.*approved application repository"):
+            validate(
+                path,
+                base_revision,
+                DEPLOYLAB_SHA,
+                rollback_reason="Attempt cross-application rollback",
+                rollback_target_revision=target_revision,
+                changed_paths=["envs/deploylab/dev/values.yaml"],
+            )
 
     def test_accepts_rollback_to_exact_immutable_first_parent_reference(self):
         target_values = f"replicaCount: 1\nimage:\n  tag: sha-{TARGET_SHA}\n  digest: {TARGET_DIGEST}\n"
