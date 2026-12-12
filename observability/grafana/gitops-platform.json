@@ -300,7 +300,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(sum(rate(http_requests_total{job=\"deploylab_pods\",service=\"deploylab\",environment=\"dev\",namespace=\"gitops-dev\",status=~\"5..\"}[5m])) or (sum(rate(http_requests_total{job=\"deploylab_pods\",service=\"deploylab\",environment=\"dev\",namespace=\"gitops-dev\"}[5m])) * 0)) / sum(rate(http_requests_total{job=\"deploylab_pods\",service=\"deploylab\",environment=\"dev\",namespace=\"gitops-dev\"}[5m]))",
+          "expr": "(\n  sum(rate(http_requests_total{service=\"deploylab\",namespace=\"gitops-dev\",status=~\"5..\"}[5m]))\n  or\n  0 * sum(rate(http_requests_total{service=\"deploylab\",namespace=\"gitops-dev\"}[5m]))\n)\n/\nclamp_min(\n  sum(rate(http_requests_total{service=\"deploylab\",namespace=\"gitops-dev\"}[5m])),\n  1e-10\n)",
           "legendFormat": "{{namespace}}"
         }
       ],
