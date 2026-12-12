@@ -101,3 +101,46 @@ groups:
         annotations:
           summary: "DeployLab dev p95 latency exceeds one second"
           description: "DeployLab p95 latency in {{ $labels.namespace }} is above one second during active request traffic."
+
+      - alert: DeployLabProdMetricsUnavailable
+        expr: |
+          up{job="deploylab_pods",service="deploylab",namespace="gitops-prod"} == 0
+          or absent(up{job="deploylab_pods",service="deploylab",namespace="gitops-prod"})
+        for: 2m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "DeployLab prod metrics are unavailable"
+          description: "One or more DeployLab pod scrapes are failing, or no DeployLab scrape targets exist in gitops-prod, for at least two minutes."
+
+      - alert: DeployLabProdHigh5xxRate
+        expr: |
+          (
+            sum by (namespace) (rate(http_requests_total{job="deploylab_pods",service="deploylab",namespace="gitops-prod",status=~"5.."}[5m]))
+            / sum by (namespace) (rate(http_requests_total{job="deploylab_pods",service="deploylab",namespace="gitops-prod"}[5m]))
+          ) > 0.05
+          and on (namespace)
+          (sum by (namespace) (rate(http_requests_total{job="deploylab_pods",service="deploylab",namespace="gitops-prod"}[5m])) > 0)
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "DeployLab prod 5xx rate exceeds 5%"
+          description: "The DeployLab 5xx response ratio in {{ $labels.namespace }} is above 5% during active request traffic."
+
+      - alert: DeployLabProdHighP95Latency
+        expr: |
+          (
+            histogram_quantile(0.95, sum by (namespace, le) (rate(http_request_duration_seconds_bucket{job="deploylab_pods",service="deploylab",namespace="gitops-prod"}[5m]))) > 1
+          )
+          and on (namespace)
+          (sum by (namespace) (rate(http_requests_total{job="deploylab_pods",service="deploylab",namespace="gitops-prod"}[5m])) > 0)
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "DeployLab prod p95 latency exceeds one second"
+          description: "DeployLab p95 latency in {{ $labels.namespace }} is above one second during active request traffic."
