@@ -110,3 +110,5 @@ Restore dev through a separate reviewed PR using the same historical-reference
 check when needed. Verify dev is healthy again before preparing any prod
 rollback. Keep prod unchanged during the dev acceptance test. Argo CD remains
 the only workload deployment mechanism.
+
+<!-- Trusted promotion policy verification -->
