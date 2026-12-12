@@ -1,14 +1,33 @@
 #!/usr/bin/env python3
 """Fail closed when an image-reference change is not the current app main digest."""
 
+import hashlib
+import json
 import re
 import subprocess
 from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 
 TAG = re.compile(r"^sha-([0-9a-f]{40})$")
 DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 SOURCE_SHA = re.compile(r"^[0-9a-f]{40}$")
+APPROVED_IMAGE_REPOSITORY = "ghcr.io/swapnajxd/gitops-platform-app"
+MANIFEST_MEDIA_TYPES = {
+    "application/vnd.docker.distribution.manifest.list.v2+json",
+    "application/vnd.docker.distribution.manifest.v2+json",
+    "application/vnd.oci.image.index.v1+json",
+    "application/vnd.oci.image.manifest.v1+json",
+}
+GHCR_HOST = "ghcr.io"
+GHCR_TOKEN_QUERY = urlencode(
+    {"service": "ghcr.io", "scope": "repository:swapnajxd/gitops-platform-app:pull"}
+)
+GHCR_TOKEN_URL = f"https://ghcr.io/token?{GHCR_TOKEN_QUERY}"
+TOKEN_RESPONSE_LIMIT = 64 * 1024
+TOKEN_LIMIT = 8192
 
 
 def image_reference(text: str) -> tuple[str, str | None]:
@@ -37,6 +56,184 @@ def image_reference(text: str) -> tuple[str, str | None]:
         raise ValueError("expected at most one image.digest in environment values")
     digest = values.get("digest") or None
     return values["tag"], digest
+
+
+def image_repository(text: str) -> str | None:
+    """Read an optional image.repository override from an environment/chart file."""
+    in_image = False
+    values = []
+    image_blocks = 0
+    for line in text.splitlines():
+        if re.match(r"^image:\s*(?:#.*)?$", line):
+            image_blocks += 1
+            if image_blocks > 1:
+                raise ValueError("expected a single image values block")
+            in_image = True
+            continue
+        if in_image and line and not line[0].isspace() and not line.lstrip().startswith("#"):
+            break
+        if in_image:
+            match = re.match(r"^\s+repository:\s*[\"']?([^\"'#\s]*)", line)
+            if match:
+                values.append(match.group(1))
+    if image_blocks != 1:
+        raise ValueError("expected a single image values block")
+    if len(values) > 1:
+        raise ValueError("expected at most one image.repository value")
+    if values and not values[0]:
+        raise ValueError("image.repository must not be empty")
+    return values[0] if values else None
+
+
+class _DenyRedirects(HTTPRedirectHandler):
+    """Do not forward registry requests or bearer tokens through redirects."""
+
+    def redirect_request(self, request, response, code, message, headers, new_url):
+        return None
+
+
+def _trusted_open(request: Request, timeout: int, opener=None):
+    parsed = urlsplit(request.full_url)
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname != GHCR_HOST
+        or parsed.port not in (None, 443)
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.fragment
+    ):
+        raise ValueError("registry authentication is restricted to trusted GHCR HTTPS endpoints")
+    token_endpoint = parsed.path == "/token" and parsed.query == GHCR_TOKEN_QUERY
+    manifest_endpoint = (
+        re.fullmatch(r"/v2/swapnajxd/gitops-platform-app/manifests/sha-[0-9a-f]{40}", parsed.path)
+        and not parsed.query
+    )
+    if not (token_endpoint or manifest_endpoint):
+        raise ValueError("registry request is outside the approved GHCR endpoints")
+    if opener is not None:
+        return opener(request, timeout=timeout)
+    return build_opener(_DenyRedirects()).open(request, timeout=timeout)
+
+
+def _read_token(opener=None) -> str:
+    request = Request(
+        GHCR_TOKEN_URL,
+        headers={"Accept": "application/json", "User-Agent": "gitops-image-promotion-validator"},
+    )
+    try:
+        with _trusted_open(request, 10, opener) as response:
+            if getattr(response, "geturl", lambda: request.full_url)() != request.full_url:
+                raise ValueError("GHCR token endpoint redirected unexpectedly")
+            body = response.read(TOKEN_RESPONSE_LIMIT + 1)
+    except HTTPError as error:
+        status = error.code
+        error.close()
+        raise ValueError(f"anonymous GHCR token request failed with HTTP {status}") from error
+    except (URLError, TimeoutError, OSError) as error:
+        raise ValueError("anonymous GHCR token request failed") from error
+
+    if len(body) > TOKEN_RESPONSE_LIMIT:
+        raise ValueError("GHCR token response exceeds the allowed size")
+    try:
+        payload = json.loads(body)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError("GHCR returned a malformed token response") from error
+    if not isinstance(payload, dict):
+        raise ValueError("GHCR returned a malformed token response")
+    token = payload.get("token")
+    if (
+        not isinstance(token, str)
+        or not token
+        or len(token) > TOKEN_LIMIT
+        or not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token)
+    ):
+        raise ValueError("GHCR returned a malformed token response")
+    return token
+
+
+def _manifest_response(request: Request, opener=None) -> tuple[bytes, str, str]:
+    with _trusted_open(request, 20, opener) as response:
+        if getattr(response, "geturl", lambda: request.full_url)() != request.full_url:
+            raise ValueError("GHCR manifest endpoint redirected unexpectedly")
+        body = response.read(4 * 1024 * 1024 + 1)
+        content_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip()
+        registry_digest = response.headers.get("Docker-Content-Digest", "")
+    return body, content_type, registry_digest
+
+
+def resolve_registry_digest(
+    repository: str,
+    tag: str,
+    *,
+    opener=None,
+) -> str:
+    """Resolve the manifest digest through the public GHCR Bearer flow only."""
+    if repository != APPROVED_IMAGE_REPOSITORY:
+        raise ValueError("image repository must match the approved GHCR repository")
+    if not TAG.fullmatch(tag):
+        raise ValueError("registry lookup requires a full commit SHA image tag")
+    manifest_url = f"https://ghcr.io/v2/swapnajxd/gitops-platform-app/manifests/{tag}"
+    try:
+        request = Request(
+            manifest_url,
+            headers={
+                "Accept": ", ".join(sorted(MANIFEST_MEDIA_TYPES)),
+                "User-Agent": "gitops-image-promotion-validator",
+            },
+        )
+        response = _manifest_response(request, opener)
+    except HTTPError as error:
+        status = error.code
+        error.close()
+        if status == 404:
+            raise ValueError("image tag is missing from the approved GHCR repository") from error
+        if status != 401:
+            raise ValueError(f"GHCR registry lookup failed with HTTP {status}") from error
+        token = _read_token(opener)
+        authenticated_request = Request(
+            manifest_url,
+            headers={
+                "Accept": ", ".join(sorted(MANIFEST_MEDIA_TYPES)),
+                "Authorization": f"Bearer {token}",
+                "User-Agent": "gitops-image-promotion-validator",
+            },
+        )
+        try:
+            response = _manifest_response(authenticated_request, opener)
+        except HTTPError as retry_error:
+            status = retry_error.code
+            retry_error.close()
+            if status == 404:
+                raise ValueError("image tag is missing from the approved GHCR repository") from retry_error
+            if status == 401:
+                raise ValueError("GHCR manifest request remained unauthorized after one token retry") from retry_error
+            raise ValueError(f"GHCR registry lookup failed with HTTP {status}") from retry_error
+        except (URLError, TimeoutError, OSError) as error:
+            raise ValueError("GHCR registry lookup failed") from error
+    except (URLError, TimeoutError, OSError) as error:
+        raise ValueError("GHCR registry lookup failed") from error
+
+    body, content_type, registry_digest = response
+
+    if len(body) > 4 * 1024 * 1024:
+        raise ValueError("GHCR manifest response exceeds the allowed size")
+    if not DIGEST.fullmatch(registry_digest):
+        raise ValueError("GHCR response has a missing or malformed manifest digest")
+    if content_type not in MANIFEST_MEDIA_TYPES:
+        raise ValueError("GHCR response has a missing or unsupported manifest media type")
+    try:
+        manifest = json.loads(body)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError("GHCR returned a malformed manifest") from error
+    if not isinstance(manifest, dict) or manifest.get("schemaVersion") != 2:
+        raise ValueError("GHCR returned a malformed manifest")
+    body_media_type = manifest.get("mediaType")
+    if body_media_type not in MANIFEST_MEDIA_TYPES or body_media_type != content_type:
+        raise ValueError("GHCR manifest media type does not match its response header")
+    body_digest = "sha256:" + hashlib.sha256(body).hexdigest()
+    if body_digest != registry_digest:
+        raise ValueError("GHCR manifest body does not match its declared digest")
+    return registry_digest
 
 
 def without_image_reference_values(text: str) -> str:
@@ -111,6 +308,8 @@ def _validate_rollback(
         raise ValueError("rollback target must belong to the base branch first-parent history")
 
     historical_text = _git_file_at_revision(repository, target_revision, environment_path)
+    if image_repository(historical_text) not in (None, APPROVED_IMAGE_REPOSITORY):
+        raise ValueError("historical image repository does not match the approved GHCR repository")
     historical = image_reference(historical_text)
     if historical[1] is None or not DIGEST.fullmatch(historical[1]):
         raise ValueError("rollback target must be a historical immutable tag and digest")
@@ -153,6 +352,10 @@ def validate(
     )
     old = image_reference(base_text)
     new = image_reference(head_text)
+    for label, text in (("base", base_text), ("proposed", head_text)):
+        repository_override = image_repository(text)
+        if repository_override not in (None, APPROVED_IMAGE_REPOSITORY):
+            raise ValueError(f"{label} image repository must match the approved GHCR repository")
     if rollback_reason is not None or rollback_target_revision is not None:
         return _validate_rollback(
             repository,
@@ -174,6 +377,9 @@ def validate(
         raise ValueError("promoted image must include a valid immutable sha256 digest")
     if match.group(1) != app_main_revision:
         raise ValueError("image commit is stale or differs from the current application main")
+    resolved_digest = resolve_registry_digest(APPROVED_IMAGE_REPOSITORY, new[0])
+    if new[1] != resolved_digest:
+        raise ValueError("image digest does not match the registry-resolved digest for its commit tag")
     return True
 
 
