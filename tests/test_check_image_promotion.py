@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from scripts.check_image_promotion import validate
+from scripts.validate_promotion_pr import rollback_metadata, validate_pr
 
 
 SHA = "a" * 40
@@ -49,6 +50,67 @@ def commit_file(repo: Path, path: Path, text: str, message: str) -> str:
 
 
 class ImagePromotionPolicyTests(unittest.TestCase):
+    def test_pr_validation_reads_head_commit_and_accepts_historical_rollback(self):
+        old_values = f"image:\n  tag: sha-{TARGET_SHA}\n  digest: {TARGET_DIGEST}\n"
+        temporary, path, target_revision = repository_with_base(old_values)
+        self.addCleanup(temporary.cleanup)
+        repo = path.parents[2]
+        base_revision = commit_file(
+            repo,
+            path,
+            f"image:\n  tag: sha-{SHA}\n  digest: {DIGEST}\n",
+            "current deployment",
+        )
+        head_revision = commit_file(repo, path, old_values, "rollback dev")
+
+        validate_pr(
+            repo,
+            base_revision,
+            head_revision,
+            "c" * 40,
+            f"Rollback-Reason: Restore dev\nRollback-Target-Revision: {target_revision}",
+        )
+
+    def test_pr_metadata_is_untrusted_and_duplicate_markers_fail_closed(self):
+        reason = "Rollback-Reason: $(touch /tmp/untrusted-metadata-executed)"
+        parsed_reason, revision = rollback_metadata(
+            f"{reason}\nRollback-Target-Revision: {'a' * 40}"
+        )
+        self.assertEqual(parsed_reason, "$(touch /tmp/untrusted-metadata-executed)")
+        self.assertEqual(revision, "a" * 40)
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            rollback_metadata(
+                f"{reason}\n{reason}\nRollback-Target-Revision: {'a' * 40}"
+            )
+
+    def test_pr_validation_rejects_policy_file_changes(self):
+        temporary, path, base_revision = repository_with_base(LEGACY)
+        self.addCleanup(temporary.cleanup)
+        repo = path.parents[2]
+        workflow = repo / ".github/workflows/promotion-freshness.yml"
+        workflow.parent.mkdir(parents=True)
+        workflow.write_text("name: untrusted\n")
+        subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "add workflow"], check=True)
+        head_revision = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+        with self.assertRaisesRegex(ValueError, "Policy-Change: yes"):
+            validate_pr(repo, base_revision, head_revision, SHA, "")
+        validate_pr(repo, base_revision, head_revision, SHA, "Policy-Change: yes\n")
+
+        path.write_text(f"image:\n  tag: sha-{SHA}\n  digest: {DIGEST}\n")
+        subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "mix policy and image"], check=True)
+        mixed_head = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        with self.assertRaisesRegex(ValueError, "isolated"):
+            validate_pr(repo, base_revision, mixed_head, SHA, "Policy-Change: yes\n")
+
     def test_allows_unrelated_values_change_with_unchanged_legacy_reference(self):
         temporary, path, base = repository_with_base(f"replicaCount: 1\n{LEGACY}")
         self.addCleanup(temporary.cleanup)

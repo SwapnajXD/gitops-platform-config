@@ -1,57 +1,90 @@
-name: Promotion freshness
+name: Trusted promotion policy
 
 on:
-  pull_request:
+  pull_request_target:
     branches: [main]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
-  group: promotion-freshness-${{ github.event.pull_request.number }}
+  group: trusted-promotion-policy-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
-  verify-image-promotion:
+  publish-pending:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      statuses: write
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Publish pending status for exact PR head
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          STATUS_STATE: pending
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/report_commit_status.py
+
+  validate:
+    needs: publish-pending
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify changed image references against current app main
+      - name: Fetch PR commit as data without checking it out
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git fetch --no-tags origin "refs/pull/${PR_NUMBER}/head:refs/remotes/pull/${PR_NUMBER}/head"
+          [[ "$(git rev-parse refs/remotes/pull/${PR_NUMBER}/head)" == "$HEAD_SHA" ]]
+      - name: Validate promotion using base-branch code
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_BODY: ${{ github.event.pull_request.body || '' }}
         run: |
           set -euo pipefail
-          APP_MAIN="$(git ls-remote https://github.com/SwapnajXD/gitops-platform-app.git refs/heads/main | awk 'NR == 1 {print $1}')"
-          [[ "$APP_MAIN" =~ ^[0-9a-f]{40}$ ]]
+          APP_MAIN_SHA="$(git ls-remote https://github.com/SwapnajXD/gitops-platform-app.git refs/heads/main | awk 'NR == 1 {print $1}')"
+          [[ "$APP_MAIN_SHA" =~ ^[0-9a-f]{40}$ ]]
+          APP_MAIN_SHA="$APP_MAIN_SHA" python3 scripts/validate_promotion_pr.py
 
-          mapfile -t CHANGED_FILES < <(git diff --name-only "$BASE_SHA...HEAD")
-          if grep -qE '^Rollback-(Reason|Target-Revision):' <<< "$PR_BODY"; then
-            mapfile -t ROLLBACK_REASONS < <(sed -n 's/^Rollback-Reason:[[:space:]]*//p' <<< "$PR_BODY")
-            mapfile -t ROLLBACK_REVISIONS < <(sed -n 's/^Rollback-Target-Revision:[[:space:]]*//p' <<< "$PR_BODY")
-            [[ ${#ROLLBACK_REASONS[@]} -eq 1 && ${#ROLLBACK_REVISIONS[@]} -eq 1 ]]
-            [[ "${ROLLBACK_REASONS[0]}" =~ [^[:space:]] ]]
-            [[ "${ROLLBACK_REVISIONS[0]}" =~ ^[0-9a-f]{40}$ ]]
-            [[ ${#CHANGED_FILES[@]} -eq 1 ]]
-            VALUES_FILE="${CHANGED_FILES[0]}"
-            case "$VALUES_FILE" in
-              envs/dev/values.yaml|envs/prod/values.yaml) ;;
-              *) echo "Rollback PR may change only one environment values file." >&2; exit 1 ;;
-            esac
-            python3 scripts/check_image_promotion.py "$VALUES_FILE" "$BASE_SHA" "$APP_MAIN" \
-              --rollback-reason "${ROLLBACK_REASONS[0]}" \
-              --rollback-target-revision "${ROLLBACK_REVISIONS[0]}" \
-              --changed-path "$VALUES_FILE"
+  publish-result:
+    needs: [publish-pending, validate]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Publish final status for exact PR head
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          VALIDATION_RESULT: ${{ needs.validate.result }}
+          PENDING_RESULT: ${{ needs.publish-pending.result }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$VALIDATION_RESULT" == success && "$PENDING_RESULT" == success ]]; then
+            STATUS_STATE=success
           else
-            for VALUES_FILE in "${CHANGED_FILES[@]}"; do
-              case "$VALUES_FILE" in
-                envs/dev/values.yaml|envs/prod/values.yaml)
-                  python3 scripts/check_image_promotion.py "$VALUES_FILE" "$BASE_SHA" "$APP_MAIN"
-                  ;;
-              esac
-            done
+            STATUS_STATE=failure
           fi
+          export STATUS_STATE
+          python3 scripts/report_commit_status.py

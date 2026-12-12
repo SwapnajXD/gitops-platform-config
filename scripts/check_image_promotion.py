@@ -141,11 +141,16 @@ def validate(
     rollback_reason: str | None = None,
     rollback_target_revision: str | None = None,
     changed_paths: list[str] | None = None,
+    head_revision: str | None = None,
 ) -> bool:
     repository = _git_output(str(values_path.resolve().parent), "rev-parse", "--show-toplevel")
     relative_path = values_path.resolve().relative_to(repository)
     base_text = _git_file_at_revision(repository, base_revision, relative_path.as_posix())
-    head_text = values_path.read_text()
+    head_text = (
+        _git_file_at_revision(repository, head_revision, relative_path.as_posix())
+        if head_revision is not None
+        else values_path.read_text()
+    )
     old = image_reference(base_text)
     new = image_reference(head_text)
     if rollback_reason is not None or rollback_target_revision is not None:
@@ -182,6 +187,7 @@ if __name__ == "__main__":
     parser.add_argument("--rollback-reason")
     parser.add_argument("--rollback-target-revision")
     parser.add_argument("--changed-path", action="append")
+    parser.add_argument("--head-revision")
     arguments = parser.parse_args()
     try:
         changed = validate(
@@ -191,6 +197,7 @@ if __name__ == "__main__":
             rollback_reason=arguments.rollback_reason,
             rollback_target_revision=arguments.rollback_target_revision,
             changed_paths=arguments.changed_path,
+            head_revision=arguments.head_revision,
         )
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
         raise SystemExit(str(error)) from error
