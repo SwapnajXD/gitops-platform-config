@@ -47,6 +47,7 @@ runtime:
     sizeLimit: 16Mi
 service:
   port: 80
+  type: ClusterIP
 containerPort: 3000
 ingress:
   enabled: false

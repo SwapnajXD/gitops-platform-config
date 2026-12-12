@@ -6,6 +6,9 @@ image:
 ingress:
   enabled: true
   host: dev.gitops.lab
+service:
+  type: NodePort
+  nodePort: 30080
 env:
   APP_ENV: dev
   ENABLE_ADMIN: "true"
