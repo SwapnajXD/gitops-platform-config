@@ -3,12 +3,12 @@
 
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 
 TAG = re.compile(r"^sha-([0-9a-f]{40})$")
 DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+SOURCE_SHA = re.compile(r"^[0-9a-f]{40}$")
 
 
 def image_reference(text: str) -> tuple[str, str | None]:
@@ -39,19 +39,132 @@ def image_reference(text: str) -> tuple[str, str | None]:
     return values["tag"], digest
 
 
-def validate(values_path: Path, base_revision: str, app_main_revision: str) -> bool:
-    repository = subprocess.run(
-        ["git", "-C", str(values_path.resolve().parent), "rev-parse", "--show-toplevel"],
-        check=True, capture_output=True, text=True,
+def without_image_reference_values(text: str) -> str:
+    """Preserve the values document while replacing only image.tag/digest values."""
+    lines = text.splitlines(keepends=True)
+    in_image = False
+    image_blocks = 0
+    for index, line in enumerate(lines):
+        if re.match(r"^image:\s*(?:#.*)?(?:\r?\n)?$", line):
+            image_blocks += 1
+            in_image = True
+            continue
+        if in_image and line.strip() and not line[0].isspace() and not line.lstrip().startswith("#"):
+            in_image = False
+        if not in_image:
+            continue
+        match = re.match(
+            r"^([ \t]+(?:tag|digest)[ \t]*:[ \t]*)([^#\r\n]*?)([ \t]*(?:#.*)?)(\r?\n?)$",
+            line,
+        )
+        if match:
+            lines[index] = f"{match.group(1)}<image-reference>{match.group(3)}{match.group(4)}"
+    if image_blocks != 1:
+        raise ValueError("expected a single image values block")
+    return "".join(lines)
+
+
+def _git_output(repository: str, *arguments: str) -> str:
+    return subprocess.run(
+        ["git", "-C", repository, *arguments],
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout.strip()
-    relative_path = values_path.resolve().relative_to(repository)
-    base_text = subprocess.run(
-        ["git", "-C", repository, "show", f"{base_revision}:{relative_path.as_posix()}"],
-        check=True, capture_output=True, text=True,
+
+
+def _git_file_at_revision(repository: str, revision: str, relative_path: str) -> str:
+    return subprocess.run(
+        ["git", "-C", repository, "show", f"{revision}:{relative_path}"],
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout
-    head_text = values_path.read_text()
+
+
+def _validate_rollback(
+    repository: str,
+    relative_path: Path,
+    base_revision: str,
+    head_text: str,
+    old: tuple[str, str | None],
+    new: tuple[str, str | None],
+    reason: str | None,
+    target_revision: str | None,
+    changed_paths: list[str] | None,
+) -> bool:
+    if not reason or not reason.strip():
+        raise ValueError("rollback reason is required")
+    if not target_revision or not SOURCE_SHA.fullmatch(target_revision):
+        raise ValueError("rollback target must be a full config commit SHA")
+
+    environment_path = relative_path.as_posix()
+    if environment_path not in {"envs/dev/values.yaml", "envs/prod/values.yaml"}:
+        raise ValueError("rollback may change only one environment values file")
+    if changed_paths != [environment_path]:
+        raise ValueError("rollback pull requests may change only the selected environment values file")
+
+    first_parent_history = set(
+        _git_output(repository, "rev-list", "--first-parent", base_revision).splitlines()
+    )
+    if target_revision not in first_parent_history:
+        raise ValueError("rollback target must belong to the base branch first-parent history")
+
+    historical_text = _git_file_at_revision(repository, target_revision, environment_path)
+    historical = image_reference(historical_text)
+    if historical[1] is None or not DIGEST.fullmatch(historical[1]):
+        raise ValueError("rollback target must be a historical immutable tag and digest")
+    if old[1] is None or not DIGEST.fullmatch(old[1]):
+        raise ValueError("current image reference must be immutable before rollback")
+    if not TAG.fullmatch(old[0]):
+        raise ValueError("current image tag must contain a full commit SHA before rollback")
+    if new[1] is None or not DIGEST.fullmatch(new[1]):
+        raise ValueError("rollback target must include a valid immutable digest")
+    if not TAG.fullmatch(new[0]):
+        raise ValueError("rollback target tag must contain a full commit SHA")
+    if new != historical:
+        raise ValueError("rollback tag and digest must exactly match the selected historical revision")
+    if old == new:
+        raise ValueError("rollback target already matches the current image reference")
+    if without_image_reference_values(
+        _git_file_at_revision(repository, base_revision, environment_path)
+    ) != without_image_reference_values(head_text):
+        raise ValueError("rollback may change only image.tag and image.digest values")
+    return True
+
+
+def validate(
+    values_path: Path,
+    base_revision: str,
+    app_main_revision: str,
+    *,
+    rollback_reason: str | None = None,
+    rollback_target_revision: str | None = None,
+    changed_paths: list[str] | None = None,
+    head_revision: str | None = None,
+) -> bool:
+    repository = _git_output(str(values_path.resolve().parent), "rev-parse", "--show-toplevel")
+    relative_path = values_path.resolve().relative_to(repository)
+    base_text = _git_file_at_revision(repository, base_revision, relative_path.as_posix())
+    head_text = (
+        _git_file_at_revision(repository, head_revision, relative_path.as_posix())
+        if head_revision is not None
+        else values_path.read_text()
+    )
     old = image_reference(base_text)
     new = image_reference(head_text)
+    if rollback_reason is not None or rollback_target_revision is not None:
+        return _validate_rollback(
+            repository,
+            relative_path,
+            base_revision,
+            head_text,
+            old,
+            new,
+            rollback_reason,
+            rollback_target_revision,
+            changed_paths,
+        )
     if old == new:
         return False
     match = TAG.fullmatch(new[0])
@@ -65,10 +178,27 @@ def validate(values_path: Path, base_revision: str, app_main_revision: str) -> b
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4:
-        raise SystemExit("usage: check_image_promotion.py VALUES_FILE BASE_REVISION CURRENT_APP_MAIN_SHA")
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("values_file")
+    parser.add_argument("base_revision")
+    parser.add_argument("current_app_main_sha")
+    parser.add_argument("--rollback-reason")
+    parser.add_argument("--rollback-target-revision")
+    parser.add_argument("--changed-path", action="append")
+    parser.add_argument("--head-revision")
+    arguments = parser.parse_args()
     try:
-        changed = validate(Path(sys.argv[1]), sys.argv[2], sys.argv[3])
+        changed = validate(
+            Path(arguments.values_file),
+            arguments.base_revision,
+            arguments.current_app_main_sha,
+            rollback_reason=arguments.rollback_reason,
+            rollback_target_revision=arguments.rollback_target_revision,
+            changed_paths=arguments.changed_path,
+            head_revision=arguments.head_revision,
+        )
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
         raise SystemExit(str(error)) from error
     print("image promotion validated" if changed else "image reference unchanged; no promotion check needed")
