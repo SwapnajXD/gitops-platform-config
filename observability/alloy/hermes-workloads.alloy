@@ -34,6 +34,77 @@ loki.source.kubernetes "gitops_pods" {
   }
 }
 
+// Discover DeployLab containers as individual pod targets. Build the scrape
+// address from pod IP metadata, never from the Service DNS name or ClusterIP.
+discovery.relabel "deploylab_pod_metrics" {
+  targets = discovery.kubernetes.gitops_pods.targets
+
+  rule {
+    source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_pod_label_app_kubernetes_io_instance"]
+    separator     = ";"
+    regex         = "^(gitops-dev;deploylab-dev|gitops-prod;deploylab-prod)$"
+    action        = "keep"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_pod_container_port_name", "__meta_kubernetes_pod_container_port_number"]
+    separator     = ";"
+    regex         = "^http;3000$"
+    action        = "keep"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_pod_ip"]
+    regex         = "^(?:(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])[.]){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])|(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?)$"
+    action        = "keep"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_pod_ip"]
+    regex         = "((?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])[.]){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9]))"
+    target_label  = "__address__"
+    replacement   = "${1}:3000"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_pod_ip"]
+    regex         = "((?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?)"
+    target_label  = "__address__"
+    replacement   = "[${1}]:3000"
+  }
+  rule {
+    source_labels = ["__address__"]
+    regex         = ".+:3000"
+    action        = "keep"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_namespace"]
+    target_label  = "namespace"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_pod_name"]
+    target_label  = "pod"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_namespace"]
+    regex         = "gitops-(dev|prod)"
+    target_label  = "environment"
+    replacement   = "${1}"
+  }
+  rule {
+    target_label = "service"
+    replacement  = "deploylab"
+  }
+  rule {
+    target_label = "cluster"
+    replacement  = "hermes"
+  }
+}
+
+prometheus.scrape "deploylab_pods" {
+  targets         = discovery.relabel.deploylab_pod_metrics.output
+  scrape_interval = "30s"
+  job_name        = "deploylab_pods"
+  metrics_path    = "/metrics"
+  forward_to      = [prometheus.remote_write.athena.receiver]
+}
+
 discovery.kubernetes "gitops_services" {
   role = "service"
   namespaces {

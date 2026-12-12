@@ -65,7 +65,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (namespace) (rate(http_requests_total{namespace=~\"gitops-(dev|prod)\"}[5m]))",
+          "expr": "sum by (namespace) (rate(http_requests_total{service=\"gitops-platform-app\",namespace=~\"gitops-(dev|prod)\"}[5m]))",
           "legendFormat": "{{namespace}} {{name}}"
         }
       ],
@@ -102,7 +102,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (namespace) (rate(http_requests_total{namespace=~\"gitops-(dev|prod)\",status=~\"5..\"}[5m])) / clamp_min(sum by (namespace) (rate(http_requests_total{namespace=~\"gitops-(dev|prod)\"}[5m])), 0.001)",
+          "expr": "sum by (namespace) (rate(http_requests_total{service=\"gitops-platform-app\",namespace=~\"gitops-(dev|prod)\",status=~\"5..\"}[5m])) / clamp_min(sum by (namespace) (rate(http_requests_total{service=\"gitops-platform-app\",namespace=~\"gitops-(dev|prod)\"}[5m])), 0.001)",
           "legendFormat": "{{namespace}} {{name}}"
         }
       ],
@@ -139,7 +139,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (namespace, le) (rate(http_request_duration_seconds_bucket{namespace=~\"gitops-(dev|prod)\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (namespace, le) (rate(http_request_duration_seconds_bucket{service=\"gitops-platform-app\",namespace=~\"gitops-(dev|prod)\"}[5m])))",
           "legendFormat": "{{namespace}} {{name}}"
         }
       ],
@@ -183,6 +183,204 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 8,
+      "title": "DeployLab \u00b7 development",
+      "type": "row",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 24
+      }
+    },
+    {
+      "id": 9,
+      "title": "DeployLab dev availability",
+      "type": "stat",
+      "gridPos": {
+        "h": 7,
+        "w": 5,
+        "x": 0,
+        "y": 25
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${PROMETHEUS_DS_UID}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "up{job=\"deploylab_pods\",service=\"deploylab\",environment=\"dev\",namespace=\"gitops-dev\"}",
+          "legendFormat": "{{pod}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 10,
+      "title": "DeployLab dev request rate",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 7,
+        "w": 5,
+        "x": 5,
+        "y": 25
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${PROMETHEUS_DS_UID}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(http_requests_total{job=\"deploylab_pods\",service=\"deploylab\",environment=\"dev\",namespace=\"gitops-dev\"}[5m]))",
+          "legendFormat": "{{namespace}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 11,
+      "title": "DeployLab dev 5xx rate",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 7,
+        "w": 5,
+        "x": 10,
+        "y": 25
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${PROMETHEUS_DS_UID}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(sum(rate(http_requests_total{job=\"deploylab_pods\",service=\"deploylab\",environment=\"dev\",namespace=\"gitops-dev\",status=~\"5..\"}[5m])) or (sum(rate(http_requests_total{job=\"deploylab_pods\",service=\"deploylab\",environment=\"dev\",namespace=\"gitops-dev\"}[5m])) * 0)) / sum(rate(http_requests_total{job=\"deploylab_pods\",service=\"deploylab\",environment=\"dev\",namespace=\"gitops-dev\"}[5m]))",
+          "legendFormat": "{{namespace}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 12,
+      "title": "DeployLab dev p95 latency",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 7,
+        "w": 5,
+        "x": 15,
+        "y": 25
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${PROMETHEUS_DS_UID}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"deploylab_pods\",service=\"deploylab\",environment=\"dev\",namespace=\"gitops-dev\"}[5m])))",
+          "legendFormat": "{{namespace}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 13,
+      "title": "DeployLab dev process memory",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 7,
+        "w": 4,
+        "x": 20,
+        "y": 25
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${PROMETHEUS_DS_UID}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "process_resident_memory_bytes{job=\"deploylab_pods\",service=\"deploylab\",environment=\"dev\",namespace=\"gitops-dev\"}",
+          "legendFormat": "{{pod}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
         },
         "overrides": []
       },
