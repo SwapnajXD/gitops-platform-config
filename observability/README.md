@@ -1,6 +1,15 @@
-# Hermes GitOps observability integration
+# GitOps observability integration
 
-This stage reuses Athena's existing Prometheus, Grafana and Loki and Hermes' existing Alloy collector. It contains no KSM workload or KSM-dependent telemetry. The Argo child Application manages only the Alloy observer's read-only ServiceAccount, Roles and RoleBindings; its path is separate from the deferred KSM manifest. Its dedicated AppProject is applied and reviewed in the preceding workload-permissions stage.
+The independent platform uses native Alloy with external Prometheus, Grafana and Loki services. Historical acceptance temporarily reused Athena's services and Hermes' existing Alloy collector. The supplied fragment preserves that tested integration and needs reviewed host paths, labels and endpoint adaptation for another target. It does not imply permanent hosting or current collection. It contains no KSM workload or KSM-dependent telemetry. The Argo child Application manages only the Alloy observer's read-only ServiceAccount, Roles and RoleBindings; its path is separate from the deferred KSM manifest. Its dedicated AppProject is applied and reviewed in the preceding workload-permissions stage.
+
+## Historical production acceptance
+
+Operator verification recorded all 14 Prometheus targets healthy and all 12
+alert rules healthy and inactive. Production DeployLab logs from both replicas
+arrived in Loki and parsed as structured JSON. The production Grafana dashboard
+was imported and saved. Alert firing and notification delivery remain untested;
+see the [acceptance record](../docs/acceptance.md) for the full
+acceptance record and limitations.
 
 ## Included telemetry
 
@@ -22,7 +31,7 @@ Hermes runs Alloy outside Kubernetes, where the default service discovery `.svc`
 
 GitOps pod logs carry `namespace`, `pod` and `container` stream labels copied from Kubernetes discovery metadata. The log source uses the original metadata, including the pod UID, to tail containers and keeps the existing `instance` and `job` labels. After reload, use a time range covering new log entries in Loki and check both `{namespace="gitops-dev", pod=~".+", container=~".+"}` and `{namespace="gitops-prod", pod=~".+", container=~".+"}`. Confirm the expected pods appear with their container names and existing `instance` and `job` values.
 
-## Reviewed integration sequence (not performed)
+## Reproduction and operator verification sequence
 
 1. Review current Athena Prometheus/Grafana/Loki and Hermes Alloy configuration. Preserve existing jobs, retention, Docker log collection, Loki writer and alert routes; capture an authorized recovery copy before editing.
 2. Confirm Hermes Alloy can reach the operator-configured Kubernetes API (in its private kubeconfig), app and Argo metrics services, Athena Prometheus remote-write URL and existing Loki writer. Safe endpoint examples are `https://192.0.2.10:6443`, `http://192.0.2.20:9090/api/v1/write` and `http://192.0.2.30:3100`; these TEST-NET examples are not real addresses. Confirm Athena remote-write and firewall settings. Stop if paths or receivers are unverified.
@@ -36,3 +45,17 @@ Replica availability and container restart telemetry require KSM and remain defe
 ## Security notes
 
 The app ServiceAccount remains dedicated, tokenless and without RBAC. The Alloy observer identity is separate from CI and Argo credentials. Its Roles grant only `get/list/watch` for required Services, Pods and `get` for Pod logs in the specified namespaces. KSM has a separate deferred identity and is not installed by this stage. GHCR pull behavior remains independent of observability.
+
+## Dashboard source and import state
+
+The versioned dashboard is [`grafana/gitops-platform.json`](grafana/gitops-platform.json), with environment-specific GitOps and DeployLab sections. Operator acceptance verified the GitOps dashboard and DeployLab updates were imported, and the production dashboard was imported and saved. Exact correspondence between saved Grafana content and the repository JSON was not independently compared during closeout. Argo CD manages observer RBAC, not Grafana imports or host configuration.
+
+Availability means scrape health. Request-rate, 5xx-percentage, P95 latency and DeployLab process-memory panels are application telemetry; they do not establish node HA, replica availability or externally measured uptime. Alert rule evaluation was verified, but firing and notification delivery remain untested. Preserve the remaining log classification discrepancy and uninvestigated error-classified entries. See [operations and recovery](../docs/operations.md).
+
+## Verified retirement and monitoring restoration
+
+Operator verification on 2026-12-13 confirmed restoration and validation of the original native Alloy Docker logging configuration; removal of project observer RBAC, renewal timer/script/kubeconfig/drop-ins; removal of all eleven project Prometheus alerts; and disabling of remote-write reception. The original Prometheus data volume was preserved and all eight shared scrape targets were healthy. The Grafana project dashboard and Athena's guarded Prometheus LAN endpoint were intentionally retained. The endpoint's continued presence does not imply remote-write reception is enabled.
+
+For interview redeployment, follow the [verified teardown and restoration runbook](../docs/teardown-redeployment.md). Recreate private observer access/renewal after RBAC is available, restore only project-specific host dependencies, re-enable restricted Prometheus remote-write reception without recreating its volume, and merge the project fragment into the native Docker logging baseline. Validate future configurations before reload, preserve shared jobs/logging, reload the eleven source rules and review/reuse the retained Grafana dashboard rather than duplicating it. Verify fresh per-pod samples and logs; retained history follows normal retention and may not fill a recent live time window. Historical acceptance reported 14 targets and 12 healthy live rules; those totals do not describe the retired state or guarantee the counts of a new demonstration.
+
+This documentation pass records supplied teardown evidence only; it did not change host or monitoring configuration. Cold-boot behavior, alert firing/notification delivery and the existing log-classification limitations remain unverified. A subsequent complete redeployment remains untested.
