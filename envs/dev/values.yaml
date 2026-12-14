@@ -1,8 +1,8 @@
 replicaCount: 1
 image:
   # Placeholder; CI will update this tag in a later step.
-  tag: sha-9a2068e779deb8f02e8acf4695e73e9733647768
-  digest: sha256:ec0cee4aaab8ccfc3addc873a18c29985afa6ce9d06b68480a094f1f4d28d734
+  tag: sha-593439a1c668843f38a0aaec06eb087bd7c66dd3
+  digest: sha256:ea1b18fcdce24de19152144df22bb5a2b1a8b49b02e9345e7bb6c1d331d7cf19
 ingress:
   enabled: true
   host: dev.gitops.lab
