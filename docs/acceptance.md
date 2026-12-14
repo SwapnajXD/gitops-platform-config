@@ -1,10 +1,10 @@
 # Acceptance and evidence
 
-The Kubernetes GitOps & Deployment Platform is functionally complete within the agreed scope. Evidence is from the operator's hosted CI and live verification recorded through 2026-12-13, plus repository inspection. This closeout performed documentation checks only; it made no fresh live availability measurement.
+The Kubernetes GitOps & Deployment Platform is functionally complete within the agreed scope. Evidence consists of recorded CI results, deployment checks through 2026-12-13 and repository inspection. These results do not establish current availability.
 
 ## Historical validation and current status
 
-Hermes temporarily hosted this independent project for HomeLab learning, testing and acceptance. The results below describe that successful historical session, not a permanent deployment or current availability guarantee. **Last verified state: retired on 2026-12-13**, based on operator-supplied teardown evidence. Root and all five children, six project pods and four NodePorts were removed, with shared infrastructure retained. The documentation agent did not execute or independently repeat teardown. Project completion and historical acceptance remain valid. Retained manifests and digests support reproduction; clean-room installation and a subsequent end-to-end redeployment remain untested.
+Hermes temporarily hosted this independent project for HomeLab learning, testing and acceptance. The results below describe that successful historical session, not a permanent deployment or current availability guarantee. **Last verified state: retired on 2026-12-13**, based on recorded teardown checks. Root and all five children, six project pods and four NodePorts were removed, with shared infrastructure retained. Project completion and historical acceptance remain valid. Retained manifests and digests support reproduction; clean-room installation and a subsequent end-to-end redeployment remain untested.
 
 See the [verified teardown evidence and interview redeployment runbook](teardown-redeployment.md) for removed/retained resources, the 3154 → 2921 MiB memory observation, eight healthy shared Prometheus targets and monitoring restoration steps. No historical evidence or acceptance limitation is superseded by that plan.
 
@@ -42,7 +42,7 @@ Sequence: **A → B → rollback to A → restore B** in development. Production
 - [Config PR #16](https://github.com/SwapnajXD/gitops-platform-config/pull/16) restored B via normal promotion, without rollback metadata.
 - [Config PR #11](https://github.com/SwapnajXD/gitops-platform-config/pull/11) added trusted registry-digest verification; [PR #12](https://github.com/SwapnajXD/gitops-platform-config/pull/12) demonstrated rejection of a deliberately incorrect digest and was closed unmerged.
 
-These links identify recorded evidence; the closeout environment could not refresh their hosted status. No historical live rollback screenshot is available locally. Use PR history rather than recreating an incident or fabricating a capture.
+The links identify recorded evidence; hosted status has not been refreshed during local cleanup. PR history is the retained rollback evidence; no historical rollback screenshot is available.
 
 ## Observability acceptance
 
@@ -52,6 +52,19 @@ The GitOps dashboard and subsequent DeployLab updates were imported during accep
 
 [PR #21](https://github.com/SwapnajXD/gitops-platform-config/pull/21) integrated DeployLab observability; [PR #22](https://github.com/SwapnajXD/gitops-platform-config/pull/22) corrected percentage scaling; [PR #23](https://github.com/SwapnajXD/gitops-platform-config/pull/23) recorded the live-verified idle-safe query. [PR #24](https://github.com/SwapnajXD/gitops-platform-config/pull/24), [PR #25](https://github.com/SwapnajXD/gitops-platform-config/pull/25) and [PR #26](https://github.com/SwapnajXD/gitops-platform-config/pull/26) registered production release, enabled production reconciliation and extended observability.
 
+### Monitoring counts by stage
+
+| Stage | Count | Meaning |
+|---|---|---|
+| Original monitoring design | 7 proposed rules | Included two KSM-dependent rules; this was not the accepted deployed configuration. |
+| Accepted app/Argo monitoring scope | 5 source rules | KSM-dependent replica/restart rules were removed when KSM was deferred. |
+| DeployLab development integration | 12 live targets / 9 live rules | Recorded at PR #21; an intermediate live inventory before production integration. |
+| Final source-controlled rules | 11 project rules | Five app/Argo rules plus three DeployLab dev and three DeployLab prod rules. |
+| Final live acceptance | 14 targets / 12 rules | Aggregate live inventory after production integration. The retained evidence does not identify the extra live rule; do not attribute all 12 to this repository. |
+| After teardown | 8 shared targets | Project collection and 11 project rules were removed; existing shared monitoring remained. |
+
+Source-rule counts, aggregate live inventories and post-teardown shared targets measure different scopes. These observations are not a guaranteed target/rule count for future deployments.
+
 ## Accepted limitations
 
 - Single-node k3s and non-HA Argo CD; no node-level HA or independently measured zero downtime.
@@ -59,15 +72,17 @@ The GitOps dashboard and subsequent DeployLab updates were imported during accep
 - Monthly VM backup coverage was recorded, but full restore, archive integrity and off-host protection remain unverified.
 - Firewall cold-boot persistence, post-deployment LAN rejection and Alloy cold-boot behavior untested. Token renewal/restart verification is not cold-boot proof.
 - Alert rule evaluation was verified; alert firing and notification delivery were not tested.
-- Log-level classification discrepancy and uninvestigated error-classified entries remain. No new investigation is opened by closeout.
+- Log-level classification discrepancy and uninvestigated error-classified entries remain.
 - Sequential production rollouts recommended: simultaneous surges can exceed namespace quotas.
 - Source-to-image provenance is not fully established. OCI labels, SHA tags, digest resolution and SBOMs are not signed provenance.
 - Solo-maintainer governance, best-effort cross-repository freshness and GitHub Actions status-source limitations remain; see [policy](promotion-policy.md).
 - Earlier idle 5xx panels lacked samples and error traffic was not exercised. An earlier out-of-order sample was rejected with no recurrence in the inspected window. No sustained load or penetration testing is claimed.
 - Hosted CI reported Node.js 20 action deprecation warnings; action maintenance remains future work.
 - Independent clean-room reproduction was not tested. EKS, full host provisioning and deferred integrations are outside accepted scope.
-- The existing historical review recorded private infrastructure metadata in reachable history and personal author metadata. Owner disposition is still needed before changing visibility; this pass reviewed final documentation only and did not repeat the historical full-repository audit.
+- The existing historical review recorded private infrastructure metadata in reachable history and personal author metadata. An owner decision is still needed before publication, and all-refs scanning must cover the final publication refs. Documentation cleanup does not sanitize existing history.
 
-## Final publication preparation
+## Screenshots and publication boundaries
 
-Seven supplied screenshots were inspected for sensitive information and integrated; the [manifest](screenshots/README.md) links all available images and identifies optional captures not supplied. No credentials or private addresses were visible. Historical rollback remains backed by actual PR history. The local untracked DeployLab collector regression test is excluded from documentation changes; its eventual policy-compatible integration needs a separate decision. [Obsolete production promotion PR #14](https://github.com/SwapnajXD/gitops-platform-config/pull/14) is **CLOSED**, verified through `gh` CLI by the operator as reported at final closeout. The closeout environment could not independently refresh that result because GitHub API connectivity failed. No branch was merged or deleted.
+Seven screenshots were reviewed and integrated; the [manifest](screenshots/README.md) describes what each shows and which captures are unavailable. Rollback evidence remains the linked PR history. Recorded closeout evidence marks [obsolete promotion PR #14](https://github.com/SwapnajXD/gitops-platform-config/pull/14) closed; hosted status has not been refreshed during cleanup.
+
+Historical infrastructure metadata and personal author metadata need an explicit publication decision. All-refs scanning, live repository protections and credential permissions remain separate checks. The local untracked Alloy regression test also needs separate review. Local workspace scanning has reported zero findings; final refs still require scanning after changes or history remediation. No history remediation or remote publication validation is claimed here.
