@@ -8,8 +8,9 @@ Operator verification recorded all 14 Prometheus targets healthy and all 12
 alert rules healthy and inactive. Production DeployLab logs from both replicas
 arrived in Loki and parsed as structured JSON. The production Grafana dashboard
 was imported and saved. Alert firing and notification delivery remain untested;
-see the [acceptance record](../docs/acceptance.md) for the full
-acceptance record and limitations.
+see the [acceptance record](../docs/acceptance.md) for evidence and limitations.
+
+The source file contains 11 project rules. Earlier counts describe different stages and scopes; see [monitoring counts by stage](../docs/acceptance.md#monitoring-counts-by-stage).
 
 ## Included telemetry
 

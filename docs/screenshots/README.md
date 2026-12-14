@@ -6,17 +6,17 @@ The captures are historical evidence from the temporary Hermes acceptance deploy
 
 ## Available captures
 
-| Image | Purpose and actual screen | README placement |
+| Image | Purpose and actual screen | Navigation |
 |---|---|---|
-| [github-actions-pipeline.png](github-actions-pipeline.png) | Successful app CI run #23 for release B commit `9a2068e`: test → image → publish → promote, with test summary. Displayed CI duration is not commit-to-ready time. | CI/CD section |
-| [trusted-promotion-policy.png](trusted-promotion-policy.png) | Config PR #27 merged at `5018b5e`, with four passing checks including `gitops/promotion-policy`. The sidebar shows no reviews, consistent with the solo-maintainer governance limitation. | Linked from environment/deployment section |
-| [gitops-dev.png](gitops-dev.png) | GitOps homepage with environment `dev`, release B full SHA, version and build time. | Linked from environment/deployment section |
-| [gitops-prod.png](gitops-prod.png) | Production capture supplied by the operator: homepage version and release A full SHA. The page itself does not display the environment label. | Linked from environment/deployment section |
-| [deploylab-dev.png](deploylab-dev.png) | DeployLab runtime page with `dev`, source SHA, healthy/ready probes and experiments disabled. | Linked from DeployLab section |
-| [deploylab-prod.png](deploylab-prod.png) | DeployLab runtime page with `prod`, same source SHA, ready probes, disabled experiments and an HTTP 200 response. A single capture does not establish continuous availability or both replicas. | DeployLab section |
-| [grafana-gitops-overview.png](grafana-gitops-overview.png) | Imported dashboard crop: GitOps dev/prod scrape availability, request rate, 5xx ratio, P95 and Argo sync; DeployLab **development** availability/rate/5xx/P95/process memory. Some panels are idle or empty. It is not a production DeployLab dashboard capture. | Observability section |
+| [github-actions-pipeline.png](github-actions-pipeline.png) | Successful app CI run #23 for release B commit `9a2068e`: test → image → publish → promote, with test summary. Displayed CI duration is not commit-to-ready time. | Portfolio overview and this gallery |
+| [trusted-promotion-policy.png](trusted-promotion-policy.png) | Config PR #27 merged at `5018b5e`, with four passing checks including `gitops/promotion-policy`. The sidebar shows no reviews, consistent with the solo-maintainer governance limitation. | This gallery |
+| [gitops-dev.png](gitops-dev.png) | GitOps homepage with environment `dev`, release B full SHA, version and build time. | This gallery |
+| [gitops-prod.png](gitops-prod.png) | Production capture supplied by the operator: homepage version and release A full SHA. The page itself does not display the environment label. | This gallery |
+| [deploylab-dev.png](deploylab-dev.png) | DeployLab runtime page with `dev`, source SHA, healthy/ready probes and experiments disabled. | This gallery |
+| [deploylab-prod.png](deploylab-prod.png) | DeployLab runtime page with `prod`, same source SHA, ready probes, disabled experiments and an HTTP 200 response. A single capture does not establish continuous availability or both replicas. | Portfolio overview and this gallery |
+| [grafana-gitops-overview.png](grafana-gitops-overview.png) | Imported dashboard crop: GitOps dev/prod scrape availability, request rate, 5xx ratio, P95 and Argo sync; DeployLab **development** availability/rate/5xx/P95/process memory. Some panels are idle or empty. It is not a production DeployLab dashboard capture. | Portfolio overview and this gallery |
 
-Only three images are embedded in the main README to keep it readable. Other captures are linked above and from their relevant sections. Accepted image digests, replica counts, target/rule counts, production dashboard import and fresh Loki delivery remain backed by the [acceptance record](../acceptance.md); these screenshots do not independently prove every accepted behavior.
+The portfolio overview embeds three images and links to this gallery. The component README links here rather than repeating the screenshots. Accepted image digests, replica counts, target/rule counts, production dashboard import and fresh Loki delivery remain backed by the [acceptance record](../acceptance.md); these screenshots do not independently prove every accepted behavior.
 
 ## Unavailable optional captures
 

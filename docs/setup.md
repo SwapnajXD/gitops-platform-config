@@ -1,6 +1,6 @@
 # Setup and reproduction
 
-These steps reproduce the independent project against operator-supplied cluster and observability dependencies. Hermes was the temporary HomeLab learning/test/acceptance environment; there is no requirement to keep it deployed there. The implemented bootstrap path integrates with a supplied k3s cluster, rather than provisioning the substrate. They were not executed during documentation closeout. Use an authorized operator workstation and review ownership before applying resources to an existing cluster.
+Deploy to an existing k3s cluster with compatible networking and monitoring. VM/cluster provisioning is outside this repository. Review resource ownership and capacity before applying to an existing cluster. Historical acceptance used a temporary single-node HomeLab deployment; clean-room installation and end-to-end redeployment remain untested.
 
 ## Prerequisites and order
 
@@ -31,7 +31,7 @@ helm template deploylab-dev charts/gitops-platform-app -n gitops-dev -f envs/dep
 helm template deploylab-prod charts/gitops-platform-app -n gitops-prod -f envs/deploylab/prod/values.yaml
 ```
 
-These commands are documented for reproduction; no Helm validation was run during closeout. The comments saying “Placeholder” in the GitOps environment values are legacy comments: their full-SHA tags and digests are real accepted releases, not placeholder deployment instructions.
+The comments saying “Placeholder” in the GitOps environment values are legacy comments: their full-SHA tags and digests are real accepted releases, not placeholder deployment instructions.
 
 ## Access and observability
 
